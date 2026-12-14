@@ -8,10 +8,10 @@
       "email": "s@dotk.name"
     },
     "license": {
-      "name": "AGPL-3.0-only",
-      "url": "https://www.gnu.org/licenses/agpl-3.0.html"
+      "name": "MIT",
+      "url": "https://opensource.org/license/mit"
     },
-    "version": "1.1.0"
+    "version": "1.1.1"
   },
   "servers": [
     {
@@ -50,6 +50,78 @@
           },
           "400": {
             "description": "Unsupported address kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the database failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No self-test verdict yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/addresses/{address}/commits": {
+      "get": {
+        "tags": [
+          "registry"
+        ],
+        "summary": "Get the live registration commits that an address funded",
+        "operationId": "get_address_commits",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The funder's Kaspa address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. An address with none answers an empty list, never 404",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an address of this network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This indexer follows no successor registry",
             "content": {
               "application/json": {
                 "schema": {
@@ -1014,6 +1086,77 @@
           }
         }
       },
+      "CommitOut": {
+        "type": "object",
+        "description": "A live commit of the successor registry.",
+        "required": [
+          "txid",
+          "index",
+          "commitment",
+          "funderSpk",
+          "value",
+          "acceptedDaa",
+          "maturesDaa"
+        ],
+        "properties": {
+          "acceptedDaa": {
+            "type": "integer",
+            "format": "int64",
+            "description": "DAA score of the accepting chain block.",
+            "minimum": 0
+          },
+          "commitment": {
+            "type": "string"
+          },
+          "funderSpk": {
+            "type": "string",
+            "description": "Versioned, `0x0000 ‖ script`, as the commit's payload carries it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "maturesDaa": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The first DAA score at which a register can spend it: `acceptedDaa + T_COMMIT`.",
+            "minimum": 0
+          },
+          "txid": {
+            "type": "string"
+          },
+          "value": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "CommitsResponse": {
+        "type": "object",
+        "description": "The live commits that an address funded, oldest first.",
+        "required": [
+          "address",
+          "commits",
+          "registryCovenantId"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "commits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommitOut"
+            }
+          },
+          "registryCovenantId": {
+            "type": "string",
+            "description": "The successor registry, which every commit here names."
+          }
+        }
+      },
       "DayCount": {
         "type": "object",
         "description": "One UTC day and how many names were registered on it.",
@@ -1187,6 +1330,44 @@
           }
         }
       },
+      "ExportCommit": {
+        "type": "object",
+        "required": [
+          "txid",
+          "idx",
+          "commitment",
+          "funderSpk",
+          "value",
+          "acceptedDaa"
+        ],
+        "properties": {
+          "acceptedDaa": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "commitment": {
+            "type": "string"
+          },
+          "funderSpk": {
+            "type": "string",
+            "description": "Versioned, `0x0000 ‖ script`, as the commit's payload carries it."
+          },
+          "idx": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "txid": {
+            "type": "string"
+          },
+          "value": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "ExportDeed": {
         "allOf": [
           {
@@ -1272,6 +1453,62 @@
           }
         }
       },
+      "ExportLeaf": {
+        "type": "object",
+        "required": [
+          "name",
+          "ownerType",
+          "owner"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "ownerType": {
+            "$ref": "#/components/schemas/OwnerType"
+          }
+        }
+      },
+      "ExportLifetime": {
+        "type": "object",
+        "required": [
+          "key",
+          "owners"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "owners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportOwner"
+            }
+          }
+        }
+      },
+      "ExportOwner": {
+        "type": "object",
+        "required": [
+          "ownerType",
+          "owner",
+          "txid"
+        ],
+        "properties": {
+          "owner": {
+            "type": "string"
+          },
+          "ownerType": {
+            "$ref": "#/components/schemas/OwnerType"
+          },
+          "txid": {
+            "type": "string"
+          }
+        }
+      },
       "ExportRow": {
         "type": "object",
         "required": [
@@ -1316,19 +1553,103 @@
           }
         }
       },
-      "GapOut": {
+      "ExportSuccessorEvent": {
         "type": "object",
-        "description": "One gap: the open interval `(lo, hi)` of unregistered keyspace, hex. Its P2SH address hashes\nfrom these two bounds.",
         "required": [
-          "lo",
-          "hi"
+          "blockHash",
+          "seq",
+          "blueScore",
+          "undo"
         ],
         "properties": {
+          "blockHash": {
+            "type": "string"
+          },
+          "blueScore": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "undo": {
+            "type": "string"
+          }
+        }
+      },
+      "ExportSuccessorGap": {
+        "type": "object",
+        "description": "Binary fields are hex.",
+        "required": [
+          "lo",
+          "hi",
+          "root",
+          "count",
+          "next",
+          "outpointTxid",
+          "outpointIndex"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "hi": {
             "type": "string"
           },
           "lo": {
             "type": "string"
+          },
+          "next": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "outpointIndex": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "outpointTxid": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          }
+        }
+      },
+      "GapOut": {
+        "type": "object",
+        "description": "One gap: the open interval `(lo, hi)` of unregistered keyspace, hex. Its P2SH address hashes\nfrom these two bounds, and in a registry whose gaps carry the migration fields, from `root`,\n`count` and `next` after them.",
+        "required": [
+          "lo",
+          "hi"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of leaves in the migration list. Present with `root`.",
+            "minimum": 0
+          },
+          "hi": {
+            "type": "string"
+          },
+          "lo": {
+            "type": "string"
+          },
+          "next": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The index of the next leaf to migrate, equal to `count` everywhere but the frontier.\nPresent with `root`.",
+            "minimum": 0
+          },
+          "root": {
+            "type": "string",
+            "description": "The migration root, hex. Present only where the registry's gaps carry it."
           }
         }
       },
@@ -1456,6 +1777,10 @@
             "$ref": "#/components/schemas/SelfTestDetail",
             "description": "Where that run failed, present only for `?detail=true` and only once a run has finished."
           },
+          "successor": {
+            "$ref": "#/components/schemas/SuccessorHealth",
+            "description": "The successor registry and the switchover, when this indexer follows one."
+          },
           "tipBlueScore": {
             "type": [
               "integer",
@@ -1485,7 +1810,8 @@
           "daaScore",
           "blockTime",
           "blockHash",
-          "txid"
+          "txid",
+          "registry"
         ],
         "properties": {
           "blockHash": {
@@ -1548,6 +1874,10 @@
             "type": "string",
             "description": "The transaction payload of `txid`, hex, empty when it has none. Only `/history` serves it,\non the entry of the transaction's own operation. A discover or a sweep entry carries none,\nand neither does an entry that an indexer before 1.1.0 recorded."
           },
+          "registry": {
+            "type": "string",
+            "description": "The covenant id of the registry that the entry happened in. A name's history runs from\nthe predecessor registry into its successor."
+          },
           "seq": {
             "type": "integer",
             "format": "int32",
@@ -1599,7 +1929,8 @@
           "release",
           "evict",
           "discover",
-          "sweep"
+          "sweep",
+          "migrate"
         ]
       },
       "HistoryResponse": {
@@ -2255,6 +2586,10 @@
           "registryCovenantId": {
             "type": "string"
           },
+          "successor": {
+            "$ref": "#/components/schemas/SuccessorSnapshot",
+            "description": "The successor registry, when this indexer follows one. The fields above describe the\npredecessor, the registry that this deployment's manifest names."
+          },
           "vcpCheckpoint": {
             "type": "string"
           }
@@ -2304,6 +2639,125 @@
           133,
           134
         ]
+      },
+      "SuccessorHealth": {
+        "type": "object",
+        "description": "The switchover rule as this indexer last evaluated it.",
+        "required": [
+          "registryCovenantId",
+          "current",
+          "rootMismatch",
+          "sellersHash",
+          "proven"
+        ],
+        "properties": {
+          "chainCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "chainNext": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "chainRoot": {
+            "type": "string",
+            "description": "The top gap's `root`, `count` and `next`."
+          },
+          "current": {
+            "type": "boolean",
+            "description": "Whether reads have moved to the successor."
+          },
+          "listCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "listRoot": {
+            "type": "string",
+            "description": "The root and the leaf count of this indexer's own migration list, hex and decimal."
+          },
+          "proven": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the successor's last self-test proved its gaps, deeds and commits. `null` before one."
+          },
+          "refusal": {
+            "type": "string",
+            "description": "Why the predecessor stays current. Absent after the switchover."
+          },
+          "registryCovenantId": {
+            "type": "string"
+          },
+          "rootMismatch": {
+            "type": "boolean",
+            "description": "The root on chain differs from the root of this indexer's own list. The indexer then\nnever switches, and `/health` answers 503."
+          },
+          "sellersHash": {
+            "type": "string",
+            "description": "blake3 of the sellers file that the list returns names to, hex."
+          }
+        }
+      },
+      "SuccessorSnapshot": {
+        "type": "object",
+        "required": [
+          "registryCovenantId",
+          "gaps",
+          "deeds",
+          "commits"
+        ],
+        "properties": {
+          "commits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportCommit"
+            }
+          },
+          "deeds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportDeed"
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportSuccessorEvent"
+            },
+            "description": "The successor journal for the resume window, so a reorg after import undoes it too."
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportSuccessorGap"
+            }
+          },
+          "lifetimes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportLifetime"
+            },
+            "description": "Before the list exists: the lifetime owners of each contract-held name, which a list\nneeds and the snapshot's history does not carry."
+          },
+          "migrationList": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportLeaf"
+            },
+            "description": "The list that this indexer built at the cutoff, absent before it."
+          },
+          "preCutoff": {
+            "type": "boolean",
+            "description": "The exporter's state lies below the cutoff, so an importer builds the list itself."
+          },
+          "registryCovenantId": {
+            "type": "string"
+          }
+        }
       }
     }
   },

@@ -9,8 +9,10 @@
  */
 import { ConfigError } from './errors.js'
 import type { Manifest } from './manifest.js'
+import type { ManifestV2 } from './v2.js'
 import mainnet from './generated/mainnet/genesis.js'
 import testnet10 from './generated/testnet-10/genesis.js'
+import testnet10V2 from './generated/testnet-10/genesis.v2.js'
 
 /**
  * Keyed by Kaspa network id, never by an address prefix. Every `testnet-*` shares one prefix, so
@@ -19,6 +21,20 @@ import testnet10 from './generated/testnet-10/genesis.js'
 export const DEPLOYMENTS: Readonly<Record<string, Manifest>> = {
   mainnet,
   'testnet-10': testnet10,
+}
+
+/**
+ * The new registry of each network that has one, keyed as {@link DEPLOYMENTS} is. Its params
+ * name the old registry of the same network as `predecessor`. A network without an entry here
+ * has the old registry alone.
+ */
+export const DEPLOYMENTS_V2: Readonly<Record<string, ManifestV2>> = {
+  'testnet-10': testnet10V2,
+}
+
+/** The new registry of a network, or null where this package carries none. */
+export function deploymentV2For(network: string): ManifestV2 | null {
+  return Object.hasOwn(DEPLOYMENTS_V2, network) ? DEPLOYMENTS_V2[network]! : null
 }
 
 /**

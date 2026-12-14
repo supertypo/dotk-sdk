@@ -2,6 +2,27 @@
 
 The record starts at 1.2.0.
 
+## 2.2.0
+
+- One version carries both registries of a network. `DEPLOYMENTS_V2` lists the new registries,
+  and testnet-10 has one. Mainnet carries the old registry alone. A client accepts the old
+  registry until the API answers for the new one and `/health` shows the switchover. It then
+  reads the new registry and refuses the old one for good. README.md states the rule.
+- `DotkOptions` gains `genesisV2`. `Dotk` gains `switched` and `protocolV2`.
+  `registryCovenantId` names the registry that the client reads now.
+- `Health` gains `switched`, and `Quote` gains `commitStake`, for a client that reads the new
+  registry. `RegistryMismatchError` gains `reason`.
+- `Api` gains `commits`, `switched`, `currentRegistryCovenantId` and `admitFrom`. `ApiOptions`
+  gains `registryV2`. `GapOut` gains `root`, `count` and `next`. `HistoryEntry` gains
+  `registry`. `HealthResponse` gains `successor`. The new types `SuccessorHealth`, `CommitOut`
+  and `CommitsResponse` describe the API's answers about the new registry.
+- A card can name a P2SH script hash as its spender. Such a card sweeps by witness, with
+  `sweepSigScriptByWitness`, and `isCardSpenderType` names the schemes that can sweep a card.
+  `cardsOf` accepts a script address.
+- The new registry's derivations: `loadRegistryV2`, the gap and commit state codecs,
+  `commitment`, `funderHash`, `cardHash`, `ownerScriptPublicKey`, the commit payload codec, the
+  migration tree, `switched`, `phase`, `SPLIT_STOP_DAA` and `OLD_STOP_DAA`.
+
 ## 2.1.0
 
 - Rule 5 refuses a card beside a name in escrow. A card listed for a deed that a covenant id

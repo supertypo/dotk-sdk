@@ -32,6 +32,9 @@ const WIRE_TYPES = [
   'GapsByWidth',
   'DayCount',
   'BlockRef',
+  'SuccessorHealth',
+  'CommitOut',
+  'CommitsResponse',
   'KeyspaceResponse',
 ] as const
 

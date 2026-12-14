@@ -125,6 +125,42 @@ for (const network of networks) {
   console.log(`sdk: ${network} carries registry ${covenantId}`)
 }
 
+// A new registry ships as `genesis.v2.js` beside the old registry of its network. It must follow
+// that old registry, and where the tracked manifests are here, one of them must carry it.
+const predecessorOf = (text) => /"predecessor"\s*:\s*"([0-9a-fA-F]+)"/.exec(text)?.[1]
+const networksV2 = [...listing.matchAll(/^import .+ from '\.\/generated\/([^/]+)\/genesis\.v2\.js'$/gm)].map(
+  (m) => m[1]
+)
+for (const network of networksV2) {
+  let module
+  let old
+  try {
+    module = readFileSync(join(here, `src/generated/${network}/genesis.v2.ts`), 'utf8')
+    old = readFileSync(join(here, `src/generated/${network}/genesis.ts`), 'utf8')
+  } catch {
+    failures.push(`${network}: the new registry or the old one beside it is missing under src/generated/${network}`)
+    continue
+  }
+  const covenantId = covenantIdOf(module)
+  if (!covenantId || predecessorOf(module) !== covenantIdOf(old)) {
+    failures.push(`${network}: the new registry does not follow the old registry that this package carries`)
+    continue
+  }
+  if (manifests !== null) {
+    let tracked
+    try {
+      tracked = covenantIdOf(readFileSync(join(manifests, `genesis.v2.${network}.json`), 'utf8'))
+    } catch {
+      tracked = null
+    }
+    if (tracked !== covenantId) {
+      failures.push(`${network}: no tracked genesis.v2.${network}.json carries the new registry ${covenantId}`)
+      continue
+    }
+  }
+  console.log(`sdk: ${network} carries the new registry ${covenantId}`)
+}
+
 if (failures.length > 0) {
   console.error(
     `sdk: ${failures.join('; ')}. A package carrying one of these answers RegistryMismatchError ` +

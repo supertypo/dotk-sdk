@@ -392,6 +392,7 @@ new Dotk({
   concurrency: 6, // API requests in flight at once in a batch call
   network: 'testnet-10', // which bundled registry to address; see DEPLOYMENT_NETWORKS
   genesis: manifest, // a deployment this package does not carry, in place of one it does
+  genesisV2: manifestV2, // the new registry that follows it; `null` keeps the old registry for good
   fetch: myFetch, // defaults to the global one
 })
 ```
@@ -415,6 +416,49 @@ carry throws, because every address derived under it belongs to a registry that 
 Leave `network` out, and you get mainnet where this build carries it, and otherwise the single
 registry that it does carry.
 
+## The switchover to a new registry
+
+A network can carry two registries. The old registry holds every name until a cutoff. A
+migration then moves each name into a new registry, and the switchover rule says when the new
+registry takes over. The rule holds when four facts are true of the new registry's top gap. The
+top gap is the gap whose upper bound is the highest key.
+
+1. The chain is at or past the new registry's `open_daa`.
+2. The gap holds a migration root.
+3. The migration list holds at least one name.
+4. No name of the list is left to migrate.
+
+This package carries both registries of a network in one version, and it changes registry
+with no change to your code. `DEPLOYMENTS_V2` lists the new registries that it carries:
+testnet-10 has one, and mainnet has none, so a mainnet client reads the old registry alone.
+
+The client decides between the two from the covenant id on each answer. The rule is a latch,
+and the latch closes once in the life of a client:
+
+- An answer for the old registry passes until the latch closes.
+- The first answer for the new registry makes the client ask `/health`. The latch closes only
+  where the API names the pinned new registry as current, reports the same root as its own
+  migration list, reports a root, a non-zero count and no name left to migrate, and is at or
+  past `open_daa`. If one of these fails, the answer throws `RegistryMismatchError` with a
+  `reason`, and a later call asks again.
+- After the latch closes, an answer for the old registry throws `RegistryMismatchError`.
+- An answer for any other registry throws `RegistryMismatchError`.
+
+`status()` closes the same latch from the same health body, and its `switched` says whether
+it closed. `switched` and `registryCovenantId` on the client say which registry it reads now.
+`quote` follows that registry. `available` on the new registry also requires an open gap.
+
+The checks prove that the API agrees with itself and with the manifest that this package
+carries. They prove nothing about the chain. With a node, the client still proves every deed
+under the covenant id of the registry that the answer names. The node does not prove that the
+switchover holds, because this package asks a node for UTXOs alone and never for its DAA score.
+An API that never switches can therefore keep a client on the old registry after the cutoff.
+`@dotk/sdk-tx` proves the rule against a node before it builds anything on the new registry.
+
+`pendingDeedAddress`, `claimOf` and `verifyPending` are for the old registry, because the new
+registry has no PENDING deed. A client with `api: null` never sees an answer, so it stays on the
+old registry.
+
 ## Errors
 
 Everything this package throws extends `DotkError`, with one exception: a call you cancel rejects
@@ -429,7 +473,7 @@ the one error a send field catches around it is `RefutedError`, which needs a no
 | `SubnameError`          | the input names no subname, the stored entry names no payee, or `checkPayload` refuses a deed owner. `tag` says which |
 | `NodeError`             | the client cannot ask the node, or you gave no node                                                                   |
 | `ApiError`              | the API refused or answered something unusable                                                                        |
-| `RegistryMismatchError` | the API serves a different registry                                                                                   |
+| `RegistryMismatchError` | the API serves a different registry, or one that this client refuses here. `reason` says why                          |
 | `TimeoutError`          | the call outlived `timeoutMs`                                                                                         |
 | `ConfigError`           | the options do not describe a usable registry, or a call needs the API and `api` is `null`                            |
 

@@ -6,6 +6,7 @@ import type { Records } from './cards.js'
 import type { Manifest } from './manifest.js'
 import type { Node } from './node.js'
 import type { Owner } from './owner.js'
+import type { ManifestV2 } from './v2.js'
 
 export interface DotkOptions {
   /**
@@ -26,6 +27,12 @@ export interface DotkOptions {
   node?: Node | undefined
   /** A deployment's manifest this build does not carry, instead of one it does. */
   genesis?: Manifest | undefined
+  /**
+   * The new registry that follows the old one on the same network. Defaults to the one this
+   * build carries for the network, unless `genesis` is set. Setting it to `null` keeps the client
+   * on the old registry for its whole life.
+   */
+  genesisV2?: ManifestV2 | null | undefined
   /** The `fetch` to reach the API with. Defaults to the global one. */
   fetch?: typeof fetch | undefined
   /**
@@ -157,7 +164,10 @@ export interface Quote {
   fee: number
   /** Locked in the deed for as long as the owner holds the name, and returned when the owner releases it. */
   bond: number
-  /** Held between the two registration transactions and returned by the second. */
+  /**
+   * Held between the two registration transactions and returned by the second. On the new
+   * registry this is the commit stake, which the register spends into the name.
+   */
   deposit: number
   /** A registration splits one gap into two, so it funds one more of them. */
   gapValue: number
@@ -177,6 +187,8 @@ export interface Quote {
    * the deposit and the fee, and not their sum.
    */
   totalToFund: number
+  /** The new registry's commit stake, present where the quote is for the new registry. */
+  commitStake?: number | undefined
 }
 
 /**
@@ -341,4 +353,9 @@ export interface Health {
   /** What the API serves, for the message when `sameRegistry` is false. */
   network: string
   registryCovenantId: string
+  /**
+   * Whether this client reads the new registry from now on. Present where the client knows a new
+   * registry. `status` closes the same latch as a lookup does, from the same health body.
+   */
+  switched?: boolean | undefined
 }

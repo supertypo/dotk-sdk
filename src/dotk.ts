@@ -1,10 +1,10 @@
-import { Api, MAX_LIST_ITEMS, type CallOptions, type CardOut } from './api.js'
+import { Api, MAX_LIST_ITEMS, type CallOptions, type CardOut, type KeyResponse } from './api.js'
 import { encodeAddress } from './bech32.js'
 import { hex32, lessThan, toHex } from './bytes.js'
-import { isSpenderType, subnameOf } from './cards.js'
+import { isCardSpenderType, subnameOf } from './cards.js'
 import { mapLimitDistinct, withDeadline, DERIVE_CHUNK, checkTimeout, yieldNow } from './deadline.js'
 import { ANSWERED, ConfigError, ApiError, InvalidNameError, NodeError, RefutedError, SubnameError } from './errors.js'
-import { deploymentFor, directoryFor } from './deployments.js'
+import { deploymentFor, deploymentV2For, directoryFor } from './deployments.js'
 import { type Params, type Registry, feeForName, loadRegistry } from './manifest.js'
 import * as names from './names.js'
 import type { Node } from './node.js'
@@ -20,6 +20,8 @@ import {
   recordsOfCard,
 } from './proof.js'
 import { OwnerType, encodeGapState, encodePendingDeedState, isOwnerType } from './state.js'
+import { type RegistryV2, encodeGapStateV2, gapContains, isOpen, loadRegistryV2 } from './v2.js'
+import type { Template } from './template.js'
 
 import type {
   DotkOptions,
@@ -113,16 +115,24 @@ function bounded<T>(list: readonly T[], what: string): readonly T[] {
   return list
 }
 
+/** What a read derives through: the old registry, or the new one where the answer names it. */
+interface Side {
+  readonly registryCovenantId: string
+  readonly prefix: string
+  readonly deed: Template
+  readonly v2: RegistryV2 | null
+}
+
 /**
  * A read-only client of one registry. Every name argument can be what a user typed
  * (`" Kaspa.K "`, `"KASPA"`, `"kaspa.k"`), and every address must be on the registry's network.
  */
 export class Dotk {
   readonly network: string
-  readonly registryCovenantId: string
   readonly api: Api | undefined
   readonly node: Node | undefined
   private readonly registry: Registry
+  private readonly registryV2: RegistryV2 | null
   private readonly timeoutMs: number | null
   private readonly concurrency: number
 
@@ -134,7 +144,17 @@ export class Dotk {
     if (this.network !== this.registry.network) {
       throw new ConfigError(`this package addresses the registry on ${this.registry.network}, not ${this.network}`)
     }
-    this.registryCovenantId = this.registry.registryCovenantId
+    const v2 =
+      options.genesisV2 === null
+        ? null
+        : (options.genesisV2 ?? (options.genesis === undefined ? deploymentV2For(this.network) : null))
+    this.registryV2 = v2 === null ? null : loadRegistryV2(v2)
+    if (this.registryV2) {
+      if (this.registryV2.network !== this.network)
+        throw new ConfigError(`the new registry is on ${this.registryV2.network}, not ${this.network}`)
+      if (this.registryV2.params.predecessor !== this.registry.registryCovenantId)
+        throw new ConfigError('the new registry follows another registry than this one')
+    }
     this.timeoutMs = options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : checkTimeout(options.timeoutMs)
     this.concurrency = options.concurrency ?? DEFAULT_CONCURRENCY
     // Refused and not clamped: a batch run with a nonsense width fills no slot and answers every
@@ -146,11 +166,31 @@ export class Dotk {
         ? undefined
         : new Api({
             base: options.api ?? directoryFor(this.registry.network),
-            registryCovenantId: this.registryCovenantId,
+            registryCovenantId: this.registry.registryCovenantId,
             fetch: options.fetch,
             timeoutMs: this.timeoutMs,
+            registryV2: this.registryV2
+              ? {
+                  registryCovenantId: this.registryV2.registryCovenantId,
+                  network: this.registryV2.network,
+                  openDaa: this.registryV2.params.open_daa,
+                }
+              : undefined,
           })
     this.node = options.node
+  }
+
+  /**
+   * The covenant id of the registry that this client reads now. It is the old registry's until
+   * the API shows the switchover, and the new registry's from then on.
+   */
+  get registryCovenantId(): string {
+    return this.side().registryCovenantId
+  }
+
+  /** Whether this client saw the switchover. It then reads only the new registry, for its whole life. */
+  get switched(): boolean {
+    return this.api?.switched ?? false
   }
 
   /** The bech32 prefix of every address this registry uses. */
@@ -172,6 +212,22 @@ export class Dotk {
    */
   quote(name: string): Quote {
     const bare = this.normalize(name)
+    const v2 = this.side().v2
+    if (v2) {
+      const p = v2.params
+      const fee = feeForName(p, bare)
+      const lockedValue = p.bond + p.gap_value
+      return {
+        name: bare,
+        fee,
+        bond: p.bond,
+        deposit: p.commit_stake,
+        gapValue: p.gap_value,
+        lockedValue,
+        totalToFund: Math.max(lockedValue + fee, p.commit_stake),
+        commitStake: p.commit_stake,
+      }
+    }
     const p = this.registry.params
     const fee = feeForName(p, bare)
     const lockedValue = p.bond + p.gap_value
@@ -194,6 +250,40 @@ export class Dotk {
    */
   get protocol(): Registry {
     return this.registry
+  }
+
+  /** The new registry, or null where this client knows none. Here for `@dotk/sdk-tx`, as {@link protocol} is. */
+  get protocolV2(): RegistryV2 | null {
+    return this.registryV2
+  }
+
+  /** The registry that this client reads now. */
+  private side(): Side {
+    return this.api?.switched && this.registryV2 ? this.sideOf(this.registryV2.registryCovenantId) : this.sideOf(null)
+  }
+
+  /** The registry that an answer names, by its covenant id. Null is the old registry. */
+  private sideOf(id: string | null): Side {
+    const v2 = this.registryV2
+    if (v2 && id !== null && id.toLowerCase() === v2.registryCovenantId)
+      return { registryCovenantId: v2.registryCovenantId, prefix: v2.prefix, deed: v2.deed, v2 }
+    return {
+      registryCovenantId: this.registry.registryCovenantId,
+      prefix: this.registry.prefix,
+      deed: this.registry.deed,
+      v2: null,
+    }
+  }
+
+  /**
+   * The one registry that a batch of answers names. A batch that straddles the switchover runs
+   * again once, because the latch then holds and every answer names the new registry.
+   */
+  private batchSide(ids: (string | undefined)[]): Side | 'mixed' {
+    const seen = new Set(ids.filter((id) => id !== undefined).map((id) => id.toLowerCase()))
+    if (seen.size > 1) return 'mixed'
+    const [only] = seen
+    return only === undefined ? this.side() : this.sideOf(only)
   }
 
   /**
@@ -279,13 +369,13 @@ export class Dotk {
   /** The address the deed of `name` sits at if `address` owns it. Pure: it asks nothing. */
   deedAddress(name: string, address: string): string {
     const { ownerType, owner } = ownerOfParsed(parseAddress(address, this.prefix))
-    return deedAddressOf(this.registry, this.normalize(name), ownerType, owner)
+    return deedAddressOf(this.side(), this.normalize(name), ownerType, owner)
   }
 
   /** Whether the node holds the deed of `name` owned by `address`. Throws without a node. */
   async verify(name: string, address: string, options?: CallOptions): Promise<boolean> {
     const deed = this.deedAddress(name, address)
-    return (await probe(this.nodeContext(), [deed], options)).has(deed)
+    return (await probe(this.nodeContext(this.side()), [deed], options)).has(deed)
   }
 
   /** Who owns a name, or null when nobody does. Needs the API. The node proves it when the caller gave one. */
@@ -311,13 +401,23 @@ export class Dotk {
     })
   }
 
-  private async resolveBatch(bare: string[], api: Api, options: CallOptions): Promise<(Resolved | null)[]> {
+  private async resolveBatch(
+    bare: string[],
+    api: Api,
+    options: CallOptions,
+    again = true
+  ): Promise<(Resolved | null)[]> {
     const found = await mapLimitDistinct(
       bare,
       (name) => name,
       this.concurrency,
       (name) => api.name(name, options)
     )
+    const side = this.batchSide(found.map((row) => row?.registryCovenantId))
+    if (side === 'mixed') {
+      if (again) return this.resolveBatch(bare, api, options, false)
+      throw new ApiError('the API answered one batch for two registries', ANSWERED)
+    }
 
     const resolved = found.map((row, at): Resolved | null => {
       if (!row) return null
@@ -332,7 +432,7 @@ export class Dotk {
         address: ownerAddress(this.prefix, row.ownerType, owner) ?? null,
         ownerType: row.ownerType,
         owner: row.owner,
-        deedAddress: deedAddressOf(this.registry, name, row.ownerType, owner),
+        deedAddress: deedAddressOf(side, name, row.ownerType, owner),
         proven: null,
         card,
         records: recordsOfCard(card),
@@ -345,7 +445,7 @@ export class Dotk {
 
     if (!this.node) return resolved
     const { rows } = await proveRows(
-      this.nodeContext(),
+      this.nodeContext(side),
       resolved.filter((r) => r !== null),
       options
     )
@@ -517,7 +617,8 @@ export class Dotk {
     addresses: readonly string[],
     owners: ReturnType<typeof ownerOfParsed>[],
     api: Api,
-    options: CallOptions
+    options: CallOptions,
+    again = true
   ): Promise<OwnedName[][]> {
     const found = await mapLimitDistinct(
       addresses,
@@ -525,6 +626,11 @@ export class Dotk {
       this.concurrency,
       (a) => api.address(a, options)
     )
+    const side = this.batchSide(found.map((row) => row.registryCovenantId))
+    if (side === 'mixed') {
+      if (again) return this.namesOfBatch(addresses, owners, api, options, false)
+      throw new ApiError('the API answered one batch for two registries', ANSWERED)
+    }
 
     // Every answer is capped, and a page of addresses is as many answers. The derivation runs
     // in chunks that yield between them, so a cancel or the deadline stops it there, and a
@@ -553,7 +659,7 @@ export class Dotk {
             return {
               name,
               display: names.display(name),
-              deedAddress: deedAddressOf(this.registry, name, ownerType, owner),
+              deedAddress: deedAddressOf(side, name, ownerType, owner),
               proven: null,
               card,
               records: recordsOfCard(card),
@@ -566,7 +672,7 @@ export class Dotk {
     }
 
     if (!this.node) return owned.map((list) => markPrimary(list, () => 0))
-    const { rows, held } = await proveRows(this.nodeContext(), owned.flat(), options)
+    const { rows, held } = await proveRows(this.nodeContext(side), owned.flat(), options)
     let at = 0
     return owned.map((list) =>
       markPrimary(
@@ -577,19 +683,17 @@ export class Dotk {
   }
 
   /**
-   * Every unswept card an address's key can sweep, live or retired. Needs the API.
+   * Every unswept card an address can sweep, live or retired. Needs the API.
    *
    * A wallet asks this to find the cards it left behind, from a transfer that did not sweep
    * them or an update whose old card another wallet minted. Only the node's UTXO set says
-   * whether one can still be swept, so `proven` is null here. A covenant-id address has no key
-   * and throws.
+   * whether one can still be swept, so `proven` is null here. A key address and a script
+   * address can sweep a card, and any other address throws.
    */
   async cardsOf(address: string, options?: CallOptions): Promise<Card[]> {
     const { ownerType, owner } = ownerOfParsed(parseAddress(address, this.prefix))
-    if (!isSpenderType(ownerType)) {
-      throw new ConfigError(
-        `${address} is a script address, which no signature satisfies, so no card names it as spender`
-      )
+    if (!isCardSpenderType(ownerType)) {
+      throw new ConfigError(`${address} can sweep no card, so no card names it as spender`)
     }
     const api = this.needApi()
     return withDeadline('api', this.timeoutMs, options?.signal, async (signal) => {
@@ -661,7 +765,8 @@ export class Dotk {
   }
 
   /**
-   * The address a PENDING deed for `name` sits at, once `address` published its claim.
+   * The address a PENDING deed for `name` sits at on the old registry, once `address` published
+   * its claim. The new registry has no PENDING deed.
    *
    * Pure: it asks nothing. A wallet derives this after broadcasting a registration, to ask its
    * own node whether the reservation landed. An owner lookup lists live registrations alone, so
@@ -683,7 +788,7 @@ export class Dotk {
   /** Whether the node holds the PENDING deed of a registration of `name` by `address`. */
   async verifyPending(name: string, address: string, options?: CallOptions): Promise<boolean> {
     const deed = this.pendingDeedAddress(name, address)
-    return (await probe(this.nodeContext(), [deed], options)).has(deed)
+    return (await probe(this.nodeContext(this.sideOf(null)), [deed], options)).has(deed)
   }
 
   /** {@link available} for every name. The answer holds one slot for each name you passed. */
@@ -710,6 +815,8 @@ export class Dotk {
     const bare = this.normalize(name)
     const found = await this.needApi().nameKey(bare, options)
     if (found.kind !== 'free') return false
+    const side = this.sideOf(found.registryCovenantId)
+    if (side.v2) return this.availableV2(bare, side.v2, found.covering, options)
     if (!this.node) return true
     if (!found.covering) {
       throw new ApiError(
@@ -727,7 +834,44 @@ export class Dotk {
       throw new ApiError("the API names a covering gap that does not contain the name's key", ANSWERED)
     }
     const gap = this.registry.gap.address(this.prefix, encodeGapState(lo, hi)).text
-    return (await probe(this.nodeContext(), [gap], options)).has(gap)
+    return (await probe(this.nodeContext(side), [gap], options)).has(gap)
+  }
+
+  /**
+   * {@link available} on the new registry. The covering gap must be open, which means that every
+   * name of the migration list left it. With a node, the node must hold that gap too.
+   */
+  private async availableV2(
+    bare: string,
+    v2: RegistryV2,
+    covering: KeyResponse['covering'],
+    options: CallOptions | undefined
+  ): Promise<boolean> {
+    if (!covering) {
+      if (!this.node) return true
+      throw new ApiError(
+        'the API reports the name as free but names no gap covering its key, so nothing can be proven',
+        ANSWERED
+      )
+    }
+    const gap = fromApi('covering gap', () => {
+      const { root, count, next } = covering
+      if (root === undefined || count === undefined || next === undefined)
+        throw new TypeError('a gap of the new registry carries its migration fields')
+      return {
+        lo: hex32(covering.lo, 'covering.lo'),
+        hi: hex32(covering.hi, 'covering.hi'),
+        root: hex32(root, 'covering.root'),
+        count,
+        next,
+      }
+    })
+    if (!gapContains(gap, names.keyBytesOf(bare)))
+      throw new ApiError("the API names a covering gap that does not contain the name's key", ANSWERED)
+    if (!isOpen(gap)) return false
+    if (!this.node) return true
+    const address = fromApi('covering gap', () => v2.gap.address(v2.prefix, encodeGapStateV2(gap)).text)
+    return (await probe(this.nodeContext(this.sideOf(v2.registryCovenantId)), [address], options)).has(address)
   }
 
   /**
@@ -751,9 +895,23 @@ export class Dotk {
     }
   }
 
-  /** Whether the API is the right one, and whether it is current. Needs the API. */
+  /**
+   * Whether the API is the right one, and whether it is current. Needs the API. Where the client
+   * knows a new registry, this also closes the switchover latch when the health body shows the
+   * switchover.
+   */
   async status(options?: CallOptions): Promise<Health> {
-    const health = await this.needApi().health(options)
+    const api = this.needApi()
+    const health = await api.health(options)
+    const v2 = this.registryV2
+    if (v2) api.admitFrom(health)
+    const served = typeof health.registryCovenantId === 'string' ? health.registryCovenantId.toLowerCase() : null
+    const follows = health.successor?.registryCovenantId
+    const known = served === this.registry.registryCovenantId || (v2 !== null && served === v2.registryCovenantId)
+    // An API that follows a new registry must follow the one this client pins.
+    const sameSuccessor =
+      follows === undefined ||
+      (v2 !== null && typeof follows === 'string' && follows.toLowerCase() === v2.registryCovenantId)
     // Null rather than zero where either end is unobserved. "not known" and "current" are
     // different answers, and only one of them makes a 404 trustworthy.
     const tip = health.tipBlueScore
@@ -761,10 +919,7 @@ export class Dotk {
     const behind =
       typeof tip === 'number' && typeof last === 'number' ? Math.max(0, tip - health.tipDistance - last) : null
     return {
-      sameRegistry:
-        typeof health.registryCovenantId === 'string' &&
-        health.registryCovenantId.toLowerCase() === this.registryCovenantId &&
-        health.network === this.registry.network,
+      sameRegistry: known && sameSuccessor && health.network === this.registry.network,
       caughtUp: health.caughtUp,
       healthy: health.healthy,
       behind,
@@ -776,13 +931,14 @@ export class Dotk {
       network: typeof health.network === 'string' ? health.network : String(health.network),
       registryCovenantId:
         typeof health.registryCovenantId === 'string' ? health.registryCovenantId : String(health.registryCovenantId),
+      ...(v2 ? { switched: api.switched } : {}),
     }
   }
 
   /** The node and what a call proves against, or a refusal where the client has no node. */
-  private nodeContext(): NodeContext {
+  private nodeContext(side: Side): NodeContext {
     if (!this.node) throw new NodeError('this call needs a node. Pass one in the constructor')
-    return { node: this.node, registryCovenantId: this.registryCovenantId, timeoutMs: this.timeoutMs }
+    return { node: this.node, registryCovenantId: side.registryCovenantId, timeoutMs: this.timeoutMs }
   }
 
   private needApi(): Api {

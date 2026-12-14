@@ -1707,9 +1707,11 @@ describe('cards', () => {
     expect(cards[0]).toMatchObject({ name: 'kaspa', address: vector.address, proven: null })
   })
 
-  it('refuses to look up cards for a script address', async () => {
-    const dotk = new Dotk({ api: 'http://x', fetch: fakeFetch(() => undefined).fetchFn })
-    await expect(dotk.cardsOf(deedOf('kaspa', 0).address)).rejects.toThrow(ConfigError)
+  it('looks up the cards of a script address by its script hash', async () => {
+    const { fetchFn, calls } = fakeFetch(() => undefined)
+    const dotk = new Dotk({ api: 'http://x', fetch: fetchFn })
+    await dotk.cardsOf(deedOf('kaspa', 0).address).catch(() => undefined)
+    expect(calls[0]).toContain('/spenders/3/')
   })
 
   it('names a card by the key it was checked against, not by the name served with it', async () => {

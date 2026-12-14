@@ -39,6 +39,7 @@ export {
   recordsOf,
   putRecord,
   isSpenderType,
+  isCardSpenderType,
   cardState,
   encodeCardState,
   decodeCardState,
@@ -46,6 +47,7 @@ export {
   cardScriptPublicKey,
   cardAddress,
   sweepSigScript,
+  sweepSigScriptByWitness,
   encodeCardPayload,
   decodeCardPayload,
   verifyCard,
@@ -58,7 +60,7 @@ export {
 } from './cards.js'
 export type { Records, RecordValue, CardState, CardMint, DeedFinding, SubnameEntry } from './cards.js'
 export { Api, API_VERSION_PATH, MAX_BODY_BYTES, MAX_LIST_ITEMS } from './api.js'
-export type { ApiOptions } from './api.js'
+export type { ApiOptions, RegistryV2Identity } from './api.js'
 export type {
   CallOptions,
   NameResponse,
@@ -78,8 +80,66 @@ export type {
   GapOut,
   NeighbourGaps,
   BlockRef,
+  SuccessorHealth,
+  CommitOut,
+  CommitsResponse,
 } from './api.js'
-export { DEPLOYMENTS, DEPLOYMENT_NETWORKS, DIRECTORIES, deploymentFor, directoryFor } from './deployments.js'
+export {
+  DEPLOYMENTS,
+  DEPLOYMENTS_V2,
+  DEPLOYMENT_NETWORKS,
+  DIRECTORIES,
+  deploymentFor,
+  deploymentV2For,
+  directoryFor,
+} from './deployments.js'
+export {
+  KEY_MIN,
+  KEY_MAX,
+  SPLIT_STOP_DAA,
+  OLD_STOP_DAA,
+  MAX_MIGRATION_LEAVES,
+  MAX_FUNDER_SPK_LEN,
+  GAP_STATE_LEN_V2,
+  COMMIT_STATE_LEN,
+  MANIFEST_VERSIONS_V2,
+  COMMIT_MAGIC,
+  COMMIT_PAYLOAD_VERSION,
+  loadRegistryV2,
+  encodeGapStateV2,
+  decodeGapStateV2,
+  isFrontier,
+  isOpen,
+  gapContains,
+  encodeCommitState,
+  decodeCommitState,
+  switched,
+  phase,
+  ownerScriptPublicKey,
+  commitment,
+  funderHash,
+  cardHash,
+  encodeCommitPayload,
+  decodeCommitPayload,
+  encodeLeaf,
+  leafHash,
+  nodeHash,
+  migrationDepth,
+  migrationRoot,
+  migrationProof,
+  verifyMigrationProof,
+  devfundScriptPublicKey,
+} from './v2.js'
+export type {
+  ManifestV2,
+  ParamsV2,
+  RegistryV2,
+  GapStateV2,
+  CommitState,
+  CommitPayload,
+  MigrationLeaf,
+  Phase,
+} from './v2.js'
 export type { Manifest, Params, Registry, AbiType, AbiEntry, AbiContract, AbiArtifact } from './manifest.js'
 export { MANIFEST_VERSION, MANIFEST_VERSIONS, feeForName, prefixFor } from './manifest.js'
 export { Template } from './template.js'

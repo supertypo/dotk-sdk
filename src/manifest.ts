@@ -98,8 +98,11 @@ export function prefixFor(network: string): NetworkPrefix {
   throw new ConfigError(`unknown network ${network}`)
 }
 
-/** The registration fee for a name, by its length in bytes on the chain. */
-export function feeForName(params: Params, name: string): number {
+/** The registration fee for a name, by its length in bytes on the chain, in either registry. */
+export function feeForName(
+  params: Pick<Params, 'fee_1ch' | 'fee_2ch' | 'fee_3ch' | 'fee_4ch' | 'fee_5plus'>,
+  name: string
+): number {
   const bytes = new TextEncoder().encode(name).length
   if (bytes <= 1) return params.fee_1ch
   if (bytes === 2) return params.fee_2ch

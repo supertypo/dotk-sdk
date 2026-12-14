@@ -62,9 +62,16 @@ export class RegistryMismatchError extends ApiError {
   override name = 'RegistryMismatchError'
   constructor(
     readonly expected: string,
-    readonly actual: string
+    readonly actual: string,
+    /** Why a registry that this package knows is refused here, where that is the case. */
+    readonly reason?: string
   ) {
-    super(`the API serves registry ${actual}, this package was built for ${expected}`, ANSWERED)
+    super(
+      reason === undefined
+        ? `the API serves registry ${actual}, this package was built for ${expected}`
+        : `the API serves registry ${actual}, which this client refuses here: ${reason}`,
+      ANSWERED
+    )
   }
 }
 

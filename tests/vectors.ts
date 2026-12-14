@@ -1,9 +1,10 @@
 // The conformance corpus the parent workspace's generator writes from the same manifest the
 // package bundles, one per registry the package can address. It is committed here, so a clone of
 // this repository alone replays it.
-import { DEPLOYMENTS, DEPLOYMENT_NETWORKS } from '../src/deployments.js'
+import { DEPLOYMENTS, DEPLOYMENTS_V2, DEPLOYMENT_NETWORKS } from '../src/deployments.js'
 import mainnet from '../src/generated/mainnet/vectors.json' with { type: 'json' }
 import testnet10 from '../src/generated/testnet-10/vectors.json' with { type: 'json' }
+import testnet10V2 from '../src/generated/testnet-10/vectors.v2.json' with { type: 'json' }
 
 export interface Vectors {
   manifest: { network: string; registryCovenantId: string }
@@ -103,6 +104,98 @@ for (const network of DEPLOYMENT_NETWORKS) {
   if (corpus.manifest.registryCovenantId !== DEPLOYMENTS[network]!.registryCovenantId) {
     throw new Error(
       `${network}: vectors.json was written from another manifest than genesis.ts; rerun the generator in the parent workspace`
+    )
+  }
+}
+
+type Hex = string
+
+/**
+ * The corpus of a new registry. The replay reads the sections it knows by name, so a section that
+ * the generator adds later does not break it.
+ */
+export interface VectorsV2 {
+  manifest: { network: string; registryCovenantId: string }
+  keyOf: { name: string; key: Hex }[]
+  feeForName: { name: string; fee: number }[]
+  ownerSpk: { ownerType: number; owner: Hex; spk: Hex | null }[]
+  deedAddress: { network: string; name: string; ownerType: number; owner: Hex; state: Hex; address: string }[]
+  gapAddress: {
+    network: string
+    lo: Hex
+    hi: Hex
+    root: Hex
+    count: number
+    next: number
+    state: Hex
+    address: string
+  }[]
+  commit: {
+    network: string
+    name: string
+    ownerType: number
+    owner: Hex
+    funderSpk: Hex
+    salt: Hex
+    card?: unknown
+    cardHash: Hex
+    commitment: Hex
+    funderHash: Hex
+    state: Hex
+    spk: Hex
+    address: string
+    payload: Hex
+  }[]
+  card: {
+    network: string
+    name: string
+    blob: Hex
+    spenderType: number
+    spender: Hex
+    state: Hex
+    redeemScript: Hex
+    spk: Hex
+    address: string
+    witness?: number | null
+    sweepSigScript: Hex
+    payload: Hex
+  }[]
+  migrationList: {
+    count: number
+    depth: number
+    root: Hex
+    leaves: { name: string; ownerType: number; owner: Hex; leaf: Hex; hash: Hex; proof: Hex }[]
+  }[]
+  switchover: {
+    why: string
+    virtualDaa: number
+    lo: Hex
+    hi: Hex
+    root: Hex
+    count: number
+    next: number
+    switched: boolean
+  }[]
+  phase: {
+    virtualDaa: number
+    cutoffDaa: number
+    openDaa: number
+    splitOpen: boolean
+    oldOpen: boolean
+    opened: boolean
+  }[]
+}
+
+/** One corpus per bundled new registry, keyed as `DEPLOYMENTS_V2` is. */
+export const CORPORA_V2: Readonly<Record<string, VectorsV2>> = {
+  'testnet-10': testnet10V2,
+}
+
+for (const [network, manifest] of Object.entries(DEPLOYMENTS_V2)) {
+  const corpus = CORPORA_V2[network]
+  if (corpus?.manifest.registryCovenantId !== manifest.registryCovenantId) {
+    throw new Error(
+      `${network}: vectors.v2.json was written from another manifest than genesis.v2.ts; rerun the generator in the parent workspace`
     )
   }
 }

@@ -87,10 +87,19 @@ export interface KeyResponse {
   provenAt?: number | undefined
 }
 
-/** One gap's open interval, hex. */
+/**
+ * One gap's open interval, hex. A gap of the new registry also carries its migration fields,
+ * and its address hashes from all five.
+ */
 export interface GapOut {
   lo: string
   hi: string
+  /** The migration root, hex. Present only where the registry's gaps carry it. */
+  root?: string | undefined
+  /** The number of leaves in the migration list. Present with `root`. */
+  count?: number | undefined
+  /** The index of the next leaf to migrate. Present with `root`. */
+  next?: number | undefined
 }
 
 /** The two gaps that flank a live key. Each field name is the merge seat that its gap takes. */
@@ -121,9 +130,9 @@ export interface DeedOut {
 /** One thing that happened to a key, and the deed that it left behind. */
 export interface HistoryEntry {
   /**
-   * `register` · `activate` · `transfer` · `release` · `evict` · `discover` · `sweep`. A
-   * `sweep` is a card spent on its own. It takes a name's records away and leaves the deed
-   * where it was.
+   * `register` · `activate` · `transfer` · `release` · `evict` · `discover` · `sweep` ·
+   * `migrate`. A `sweep` is a card spent on its own. It takes a name's records away and leaves
+   * the deed where it was. A `migrate` moves a name from the old registry into the new one.
    */
   op: string
   /** Apply order within the accepting block, so a reader reproduces the page's order. */
@@ -144,6 +153,8 @@ export interface HistoryEntry {
    * the records alone.
    */
   cardChange?: string | undefined
+  /** The covenant id of the registry that the entry happened in. */
+  registry?: string | undefined
 }
 
 /** `GET /keys/{key}/history`, newest first. */
@@ -236,6 +247,58 @@ export interface HealthResponse {
   ownerUnknown: number
   registryCovenantId: string
   network: string
+  /** The new registry and the switchover, when the API follows one. */
+  successor?: SuccessorHealth | undefined
+}
+
+/** The switchover rule as the API last evaluated it. */
+export interface SuccessorHealth {
+  registryCovenantId: string
+  /** Whether the API reads from the new registry. */
+  current: boolean
+  /** Whether the root on the chain differs from the root of the API's own migration list. */
+  rootMismatch: boolean
+  sellersHash: string
+  /** Whether the new registry's last self-test proved it, or null before one. */
+  proven: boolean | null
+  /** The top gap's migration root, hex. */
+  chainRoot?: string | undefined
+  chainCount?: number | undefined
+  chainNext?: number | undefined
+  /** The root and the leaf count of the API's own migration list. */
+  listRoot?: string | undefined
+  listCount?: number | undefined
+  /** Why the old registry stays current. Absent after the switchover. */
+  refusal?: string | undefined
+}
+
+/** One live commit of the new registry. */
+export interface CommitOut {
+  txid: string
+  index: number
+  commitment: string
+  /** Versioned, `0x0000 ‖ script`, as the commit's payload carries it. */
+  funderSpk: string
+  value: number
+  acceptedDaa: number
+  /** The first DAA score at which a register can spend it. */
+  maturesDaa: number
+}
+
+/** `GET /addresses/{address}/commits`: the live commits that an address funded, oldest first. */
+export interface CommitsResponse {
+  address: string
+  commits: CommitOut[]
+  /** The new registry, which every commit here names. */
+  registryCovenantId: string
+}
+
+/** The new registry of the same network, as an {@link Api} judges answers about it. */
+export interface RegistryV2Identity {
+  registryCovenantId: string
+  network: string
+  /** The DAA score from which the new registry can take over. */
+  openDaa: number
 }
 
 export interface CallOptions {
@@ -270,20 +333,45 @@ export interface ApiOptions {
   fetch?: typeof fetch | undefined
   /** How long one request can take, or null for no deadline. */
   timeoutMs?: number | null | undefined
+  /**
+   * The new registry of the same network. With it, the API can answer for that registry from the
+   * switchover on, and from then on this client refuses an answer for the old one.
+   */
+  registryV2?: RegistryV2Identity | undefined
 }
 
 /**
  * The registry API, asked with `fetch`. Every answer a lookup returns is checked against the
  * client's own registry. {@link genesis} and {@link health} are outside that check by design.
+ *
+ * With a new registry, the identity rule is a latch. An answer for the old registry passes until
+ * the first answer for the new one. That first answer passes only if `/health` agrees with the
+ * pinned new registry that the switchover holds, and then the latch closes. After it closes, an
+ * answer for the old registry is a {@link RegistryMismatchError}. The latch never opens again in
+ * the life of this object.
  */
 export class Api {
   readonly base: string
   private readonly registryCovenantId: string
+  private readonly registryV2: RegistryV2Identity | undefined
   private readonly fetchFn: typeof fetch
   private readonly timeoutMs: number | null
+  private latched = false
+  private admission: Promise<void> | null = null
 
   constructor(options: ApiOptions) {
-    this.registryCovenantId = options.registryCovenantId
+    this.registryCovenantId = options.registryCovenantId.toLowerCase()
+    const v2 = options.registryV2
+    if (v2 !== undefined) {
+      if (
+        !/^[0-9a-f]{64}$/i.test(v2.registryCovenantId) ||
+        v2.registryCovenantId.toLowerCase() === this.registryCovenantId
+      )
+        throw new ConfigError('the new registry needs a covenant id of its own')
+      if (!Number.isSafeInteger(v2.openDaa) || v2.openDaa < 0)
+        throw new ConfigError(`the new registry's open DAA score ${v2.openDaa} is not a DAA score`)
+      this.registryV2 = { ...v2, registryCovenantId: v2.registryCovenantId.toLowerCase() }
+    }
     this.fetchFn = options.fetch ?? ((...args) => fetch(...args))
     this.timeoutMs = checkTimeout(options.timeoutMs)
     const base = options.base
@@ -372,6 +460,44 @@ export class Api {
     })
   }
 
+  /**
+   * The live commits of the new registry that an address funded, oldest first. This client must
+   * know the new registry, and the answer must be for it, whichever registry is current.
+   */
+  async commits(address: string, options?: CallOptions): Promise<CommitsResponse> {
+    if (!this.registryV2) throw new ConfigError('this client knows no new registry, so it reads no commits')
+    return (await this.get<CommitsResponse>(
+      `/addresses/${encodeURIComponent(address)}/commits`,
+      options,
+      undefined,
+      this.registryV2.registryCovenantId
+    ))!
+  }
+
+  /** Whether this client saw the switchover and reads only the new registry from now on. */
+  get switched(): boolean {
+    return this.latched
+  }
+
+  /** The covenant id of the registry that this client accepts answers for now. */
+  get currentRegistryCovenantId(): string {
+    return this.latched ? this.registryV2!.registryCovenantId : this.registryCovenantId
+  }
+
+  /**
+   * Close the latch if a health body shows the switchover, and say why not otherwise. The
+   * checks hold the body to the pinned new registry. They prove that the API agrees with itself
+   * and with the manifest, and nothing on the chain.
+   */
+  admitFrom(health: HealthResponse): string | null {
+    const v2 = this.registryV2
+    if (!v2) return 'this client knows no new registry'
+    if (this.latched) return null
+    const why = switchoverRefusal(health, v2)
+    if (why === null) this.latched = true
+    return why
+  }
+
   /** The health body, whether the API called itself healthy (200) or not (503). */
   async health(options?: CallOptions): Promise<HealthResponse> {
     return withDeadline('api', this.timeoutMs, options?.signal, async (signal) => {
@@ -384,7 +510,8 @@ export class Api {
   private get<T extends { registryCovenantId: string }>(
     path: string,
     options: CallOptions | undefined,
-    absent?: ApiErrorCode
+    absent?: ApiErrorCode,
+    only?: string
   ): Promise<T | undefined> {
     return withDeadline('api', this.timeoutMs, options?.signal, async (signal) => {
       const response = await this.fetch(path, signal)
@@ -396,10 +523,37 @@ export class Api {
       const body = await this.body<T>(response)
       if (typeof body.registryCovenantId !== 'string')
         throw new ApiError('the API answered without a registry covenant id', ANSWERED)
-      if (body.registryCovenantId.toLowerCase() !== this.registryCovenantId)
-        throw new RegistryMismatchError(this.registryCovenantId, body.registryCovenantId)
+      const id = body.registryCovenantId.toLowerCase()
+      if (only !== undefined) {
+        if (id !== only) throw new RegistryMismatchError(only, body.registryCovenantId)
+      } else await this.judge(id, body.registryCovenantId, signal)
       return body
     })
+  }
+
+  /** The identity rule for one answer. The class comment states it. */
+  private async judge(id: string, served: string, signal: AbortSignal | undefined): Promise<void> {
+    const v2 = this.registryV2
+    if (id === this.registryCovenantId) {
+      if (this.latched)
+        throw new RegistryMismatchError(
+          v2!.registryCovenantId,
+          served,
+          'the API answered for the new registry before, and the old registry ends at the switchover'
+        )
+      return
+    }
+    if (v2?.registryCovenantId !== id) throw new RegistryMismatchError(this.currentRegistryCovenantId, served)
+    if (this.latched) return
+    // One admission for every answer in flight, and none kept after a failure, so a later call
+    // asks again.
+    this.admission ??= (async () => {
+      const why = this.admitFrom(await this.health({ signal }))
+      if (why !== null) throw new RegistryMismatchError(this.registryCovenantId, served, why)
+    })().finally(() => {
+      this.admission = null
+    })
+    await this.admission
   }
 
   private async fetch(path: string, signal: AbortSignal | undefined): Promise<Response> {
@@ -516,4 +670,29 @@ export class Api {
       code
     )
   }
+}
+
+const HEX32 = /^[0-9a-f]{64}$/
+
+/** Why a health body does not show the switchover to `v2`, or null where it does. */
+function switchoverRefusal(health: HealthResponse, v2: RegistryV2Identity): string | null {
+  // The body is the API's, so every field is read as what it is at run time.
+  if (health.network !== v2.network) return `the API is on ${health.network}, not ${v2.network}`
+  const s = health.successor as Partial<Record<keyof SuccessorHealth, unknown>> | null | undefined
+  if (!s || typeof s !== 'object') return 'the API reports no new registry'
+  if (typeof s.registryCovenantId !== 'string' || s.registryCovenantId.toLowerCase() !== v2.registryCovenantId)
+    return `the API follows the new registry ${String(s.registryCovenantId)}`
+  if (s.current !== true)
+    return `the API reads the old registry${typeof s.refusal === 'string' ? `: ${s.refusal}` : ''}`
+  if (s.rootMismatch !== false) return "the root on the chain differs from the API's own migration list"
+  const root = typeof s.chainRoot === 'string' ? s.chainRoot.toLowerCase() : ''
+  if (!HEX32.test(root) || /^0+$/.test(root)) return 'the API reports no migration root'
+  const count = s.chainCount
+  const next = s.chainNext
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count <= 0 || next !== count)
+    return 'the API reports names left to migrate'
+  const daa = health.lastBlock?.daaScore
+  if (typeof daa !== 'number' || !Number.isSafeInteger(daa) || daa < v2.openDaa)
+    return `the API's last block is before DAA score ${v2.openDaa}`
+  return null
 }

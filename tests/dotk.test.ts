@@ -605,6 +605,16 @@ describe('status', () => {
     expect((await new Dotk({ api: 'http://api.test', fetch: otherNet.fetchFn }).status()).sameRegistry).toBe(false)
   })
 
+  // A network whose client pins no new registry reads the old one, so an API that announces a
+  // successor is still the right API for it.
+  it('answers sameRegistry true where the API follows a registry this client does not pin', async () => {
+    const { fetchFn } = fakeFetch(() => ({
+      status: 200,
+      body: health({ successor: { registryCovenantId: 'cd'.repeat(32) } }),
+    }))
+    expect((await new Dotk({ api: 'http://api.test', fetch: fetchFn }).status()).sameRegistry).toBe(true)
+  })
+
   it('subtracts the tip distance to say how far behind the api is', async () => {
     // `caughtUp` says whether the API is level; the distance is the client's own subtraction.
     const lagging = fakeFetch(() => ({

@@ -12,6 +12,10 @@ The record starts at 1.2.0.
   `registryCovenantId` names the registry that the client reads now.
 - `Health` gains `switched`, and `Quote` gains `commitStake`, for a client that reads the new
   registry. `RegistryMismatchError` gains `reason`.
+- A client that bundles no new registry reads `Health.sameRegistry` from the old registry alone,
+  whatever new registry the API follows.
+- One caller that cancels does not cancel the admission of the new registry for the other calls
+  in flight.
 - `Api` gains `commits`, `switched`, `currentRegistryCovenantId` and `admitFrom`. `ApiOptions`
   gains `registryV2`. `GapOut` gains `root`, `count` and `next`. `HistoryEntry` gains
   `registry`. `HealthResponse` gains `successor`. The new types `SuccessorHealth`, `CommitOut`

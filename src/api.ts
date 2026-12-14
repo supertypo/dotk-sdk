@@ -546,14 +546,14 @@ export class Api {
     if (v2?.registryCovenantId !== id) throw new RegistryMismatchError(this.currentRegistryCovenantId, served)
     if (this.latched) return
     // One admission for every answer in flight, and none kept after a failure, so a later call
-    // asks again.
-    this.admission ??= (async () => {
-      const why = this.admitFrom(await this.health({ signal }))
+    // asks again. The shared call takes no caller's signal, and each caller waits under its own.
+    const admission = (this.admission ??= (async () => {
+      const why = this.admitFrom(await this.health())
       if (why !== null) throw new RegistryMismatchError(this.registryCovenantId, served, why)
     })().finally(() => {
       this.admission = null
-    })
-    await this.admission
+    }))
+    await withDeadline('api', null, signal, () => admission)
   }
 
   private async fetch(path: string, signal: AbortSignal | undefined): Promise<Response> {

@@ -137,6 +137,34 @@ describe('the identity latch', () => {
     await expect(dotk.resolveName(deed.name)).resolves.not.toBeNull()
   })
 
+  // One admission serves every answer in flight. A caller that gives up must not take the others
+  // down with it.
+  it('admits the other callers when the caller that started the admission aborts', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const route = (url: string): Answer => {
+      if (url.endsWith('/health')) return { status: 200, body: health(switchedOver) }
+      if (url.includes('/names/')) return { status: 200, body: nameBody(NEW) }
+      return undefined
+    }
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/health')) await held
+      const answer = route(url)!
+      return new Response(JSON.stringify(answer.body), { status: answer.status })
+    }) as unknown as typeof fetch
+    const dotk = new Dotk({ network: NET, api: 'http://x', fetch: fetchFn })
+    const first = new AbortController()
+    const aborted = dotk.resolveName(deed.name, { signal: first.signal }).catch((e: unknown) => e)
+    const other = dotk.resolveName(deed.name)
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledWith(expect.stringContaining('/health'), expect.anything()))
+    first.abort(new Error('the caller gave up'))
+    expect(await aborted).toMatchObject({ message: 'the caller gave up' })
+    release()
+    expect((await other)!.deedAddress).toBe(deed.address)
+    expect(dotk.switched).toBe(true)
+  })
+
   it('refuses a registry it knows nothing of', async () => {
     const { fetchFn } = registryApi({ id: '22'.repeat(32) })
     const dotk = new Dotk({ network: NET, api: 'http://x', fetch: fetchFn })

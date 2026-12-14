@@ -366,7 +366,10 @@ export class Dotk {
     return { ownerType, owner: toHex(owner) }
   }
 
-  /** The address the deed of `name` sits at if `address` owns it. Pure: it asks nothing. */
+  /**
+   * The address the deed of `name` sits at if `address` owns it. It asks nothing. It answers for
+   * the new registry once this client saw the switchover, and for the old registry before.
+   */
   deedAddress(name: string, address: string): string {
     const { ownerType, owner } = ownerOfParsed(parseAddress(address, this.prefix))
     return deedAddressOf(this.side(), this.normalize(name), ownerType, owner)
@@ -908,10 +911,12 @@ export class Dotk {
     const served = typeof health.registryCovenantId === 'string' ? health.registryCovenantId.toLowerCase() : null
     const follows = health.successor?.registryCovenantId
     const known = served === this.registry.registryCovenantId || (v2 !== null && served === v2.registryCovenantId)
-    // An API that follows a new registry must follow the one this client pins.
+    // Where this client pins a new registry, an API that follows one must follow that one. A
+    // client that knows no new registry reads the old one alone, whatever the API follows.
     const sameSuccessor =
       follows === undefined ||
-      (v2 !== null && typeof follows === 'string' && follows.toLowerCase() === v2.registryCovenantId)
+      v2 === null ||
+      (typeof follows === 'string' && follows.toLowerCase() === v2.registryCovenantId)
     // Null rather than zero where either end is unobserved. "not known" and "current" are
     // different answers, and only one of them makes a 404 trustworthy.
     const tip = health.tipBlueScore

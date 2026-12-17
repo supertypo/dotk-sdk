@@ -136,8 +136,8 @@ Use these calls to show a name. To send value, go the other way, through `recipi
 ## Records
 
 A name can carry records, such as a URL, an avatar, a GitHub handle and a `primary` flag. They live
-in a card. A card is a small output that the owner's last transfer minted beside the deed. A name
-holds one card, so its records reach you as a single map. `recipientFor` carries no records for a
+in a card. A card is a small output that the owner minted beside the deed, at a registration or
+a records save. A name holds one card, so its records reach you as a single map. `recipientFor` carries no records for a
 name, and `resolveName` is the call for them:
 
 ```ts
@@ -155,7 +155,10 @@ recognize arrives as `{ opaque: '<hex>' }`, the exact bytes of one CBOR item. Ke
 
 With a node, the client proves the card against the chain before its records count, and answers
 `proven: true`. A card that the chain refutes leaves `records` empty. Without a node, `proven` is
-null and you are taking the API's word. `cardsOf(address)` lists the cards that a key can reclaim.
+null and you are taking the API's word. A card counts only where its transaction kept the deed's
+owner, and no node serves that transaction, so the client takes a card only from the API's listing.
+A card on a sale or a gift counts for nobody. `cardsOf(address)` lists the cards that a key can
+reclaim.
 
 ### Subnames
 

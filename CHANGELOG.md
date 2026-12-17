@@ -26,6 +26,10 @@ The record starts at 1.2.0.
 - The new registry's derivations: `loadRegistryV2`, the gap and commit state codecs,
   `commitment`, `funderHash`, `cardHash`, `ownerScriptPublicKey`, the commit payload codec, the
   migration tree, `switched`, `phase`, `SPLIT_STOP_DAA` and `OLD_STOP_DAA`.
+- A card counts only where its transaction kept the deed's owner, a register or a records save.
+  The API applies that rule, because no node serves the transaction, and the client takes a card
+  only from the API's listing, as it always has. A card that a payer plants in a sale or a gift
+  counts for nobody.
 
 ## 2.1.0
 

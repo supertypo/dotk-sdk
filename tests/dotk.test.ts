@@ -1392,6 +1392,20 @@ describe('cards', () => {
     expect(found.records).toEqual({})
   })
 
+  /**
+   * Rule 6 needs the transaction that minted a card, which no node serves, so only the API applies
+   * it. A card the node holds at output 1 of the deed's transaction, such as one a payer planted in
+   * a sale, never counts unless the API lists it.
+   */
+  it('learns no card from the node where the api lists none', async () => {
+    const node = fakeNode([deed('kaspa', TXID, 5), { address: vector.address, transactionId: TXID, index: 1 }])
+    const found = (await new Dotk({ api: 'http://x', fetch: withCard(), node }).resolveName('kaspa'))!
+    expect(found.proven).toBe(true)
+    expect(found.card).toBeNull()
+    expect(found.records).toEqual({})
+    expect(node.asked.flat()).not.toContain(vector.address)
+  })
+
   it('proves a card at output 1 of the deed transaction', async () => {
     const node = fakeNode([deed('kaspa', TXID, 5), { address: vector.address, transactionId: TXID, index: 1 }])
     const dotk = new Dotk({ api: 'http://x', fetch: withCard(cardOut(vector)), node })

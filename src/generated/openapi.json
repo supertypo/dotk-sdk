@@ -1011,7 +1011,7 @@
       },
       "CardOut": {
         "type": "object",
-        "description": "One card: a name's records, as the indexer observed them minted.\n\nThe indexer proves nothing about a card. A reader proves one against its own node: a live\nUTXO sits at `cardAddress`, that UTXO is output 1 of the transaction that created the deed's\ncurrent UTXO, `blob` hashes to `recordsHash`, and `blob` is at most 16 KiB. The indexer checks\nthe last two before it serves a card.",
+        "description": "One card: a name's records, as the indexer observed them minted.\n\nThe indexer proves nothing about a card. A reader proves one against its own node: a live\nUTXO sits at `cardAddress`, that UTXO is output 1 of the transaction that created the deed's\ncurrent UTXO, `blob` hashes to `recordsHash`, and `blob` is at most 16 KiB. The indexer checks\nthe last two before it serves a card. It also serves only a card whose transaction kept the\ndeed's owner, which no node can show a reader.",
         "required": [
           "key",
           "outpointTxid",

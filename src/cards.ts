@@ -591,6 +591,10 @@ export interface DeedFinding {
  * `deed` is the deed UTXO the name and its owner derive. `cardUtxo` is what the node holds at the
  * card's address. `blob` is the bytes whoever handed over the card claims it commits to. The
  * outpoint index in rule 2 is what gives one name one live card.
+ *
+ * Rule 6 takes a card only from a transaction that kept the deed's owner, a register or a records
+ * save. A node does not serve that transaction, so the API applies rule 6, and a client takes a
+ * card only from the API's listing and never from the node alone.
  */
 export function verifyCard(
   deed: DeedFinding,

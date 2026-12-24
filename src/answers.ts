@@ -11,9 +11,8 @@ export interface DotkOptions {
   /**
    * The Kaspa network id (`mainnet`, `testnet-10`, `simnet`, ...). It chooses among the
    * registries this package carries a manifest for. Naming one it does not carry throws, because
-   * every address derived under it belongs to a registry that is not there. Defaults to mainnet
-   * where that is bundled, and otherwise to the single registry that is. See
-   * `DEPLOYMENT_NETWORKS`.
+   * every address derived under it belongs to a registry that is not there. Defaults to mainnet.
+   * See `DEPLOYMENT_NETWORKS`.
    */
   network?: string | undefined
   /**
@@ -102,14 +101,12 @@ export interface Card {
  * What the registry holds for a name, which is never a bare "taken".
  *
  * `resolveName` answers `active` and null for the rest, because the API serves a name lookup for an
- * ACTIVE registration alone. `pending` is a reservation nobody can pay yet, `ownerUnknown` a deed
- * whose owner the index cannot name, and `free` a key no deed sits on. A send field that cannot
- * tell `pending` from `free` either invites a payment into a registration that did not complete,
- * or reports a held name as free.
+ * ACTIVE registration alone. `ownerUnknown` is a deed whose owner the index cannot name, and
+ * `free` a key no deed sits on. A send field that cannot tell the two apart reports a held name
+ * as free.
  */
 export type Lookup =
   | { kind: 'active'; name: string; key: string; resolved: Resolved }
-  | { kind: 'pending'; name: string; key: string; deedAddress?: string | undefined; acceptedDaa?: number | undefined }
   | { kind: 'ownerUnknown'; name: string; key: string }
   | { kind: 'free'; name: string; key: string; covering?: { lo: string; hi: string } | undefined }
 
@@ -157,24 +154,23 @@ export interface Quote {
   fee: number
   /** Locked in the deed for as long as the owner holds the name, and returned when the owner releases it. */
   bond: number
-  /** Held between the two registration transactions and returned by the second. */
-  deposit: number
+  /** Locked by the first registration transaction. The second spends it into the name. */
+  commitStake: number
   /** A registration splits one gap into two, so it funds one more of them. */
   gapValue: number
   /**
    * The bond and the gap value together. A registration parks this inside the name for as long
    * as it lives, and gets it back when it ends.
    *
-   * One quantity because nothing separates the halves: `split` posts them together, `release`
-   * refunds them together, and `evict` forfeits them together. The deposit is not in it, because
-   * that comes back at `activate`.
+   * One quantity because nothing separates the halves: a registration posts them together, and a
+   * release refunds them together.
    */
   lockedValue: number
   /**
    * What the registration must find in the wallet, with network fees left out.
    *
-   * The deposit comes back on the same pass. What has to be on hand is therefore the larger of
-   * the deposit and the fee, and not their sum.
+   * The commit stake pays for a part of the rest. What has to be on hand is therefore the larger
+   * of the stake and the sum of the fee and `lockedValue`.
    */
   totalToFund: number
 }
@@ -245,7 +241,7 @@ export type RecipientName = ClassifiedName & {
   proven: boolean | null
   /**
    * Why there is no address, when there is none. `unresolved` is a name the API serves no ACTIVE
-   * registration for: free, still registering, or an owner the index cannot name, which
+   * registration for: free, or an owner the index cannot name, which
    * `Dotk.lookup` tells apart, or an API behind the chain, which `Dotk.status`
    * shows as `caughtUp: false`. `in-covenant` is a name a covenant holds, which has no address
    * to pay; `Dotk.resolveName` names the covenant. A tag from a newer version arrives as
@@ -334,9 +330,8 @@ export interface Health {
   behind: number | null
   /** `behind` as seconds, at the network's nominal block rate. */
   behindSeconds: number | null
-  /** Live ACTIVE names, the ones still in registration, and the ones whose owner the index cannot name. */
+  /** Live ACTIVE names, and the ones whose owner the index cannot name. */
   active: number
-  pending: number
   ownerUnknown: number
   /** What the API serves, for the message when `sameRegistry` is false. */
   network: string

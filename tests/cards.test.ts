@@ -28,6 +28,7 @@ import {
   subnameValue,
   subnames,
   sweepSigScript,
+  sweepSigScriptByWitness,
   verifyCard,
 } from '../src/cards.js'
 import { keyBytesOf, splitSubname } from '../src/names.js'
@@ -57,7 +58,8 @@ describe('the card vectors', () => {
     expect(toHex(cardRedeemScript(state))).toBe(v.redeemScript)
     expect(toHex(cardScriptPublicKey(state))).toBe(v.spk)
     expect(cardAddress(prefixFor(v.network), state)).toBe(v.address)
-    expect(toHex(sweepSigScript(state))).toBe(v.sweepSigScript)
+    const sweep = v.witness !== undefined ? sweepSigScriptByWitness(state, v.witness) : sweepSigScript(state)
+    expect(toHex(sweep)).toBe(v.sweepSigScript)
 
     expect(toHex(encodeCardPayload({ state, blob }))).toBe(v.payload)
     expect(decodeCardPayload(fromHex(v.payload))).toEqual({ state, blob })
@@ -183,9 +185,9 @@ describe('the card state', () => {
     expect(encodeCardState(cardState(key, records, OwnerType.Pubkey, SPENDER))).toHaveLength(CARD_STATE_LEN)
   })
 
-  it('refuses a spender no signature satisfies', () => {
-    expect(() => cardState(key, records, OwnerType.ScriptHash, SPENDER)).toThrow(/scheme 3 has none/)
-    expect(() => cardState(key, records, OwnerType.CovenantId, SPENDER)).toThrow(CardError)
+  it('refuses a spender that nothing satisfies', () => {
+    expect(() => cardState(key, records, OwnerType.CovenantId, SPENDER)).toThrow(/scheme 4 is neither/)
+    expect(() => cardState(key, records, 0x07, SPENDER)).toThrow(CardError)
     expect(() => cardState(key, records, OwnerType.Pubkey, new Uint8Array(32))).toThrow(/zero/)
     expect(() => decodeCardState(new Uint8Array(96))).toThrow(/97 bytes/)
   })
@@ -198,6 +200,17 @@ describe('the card state', () => {
     expect(odd[odd.length - 34]).toBe(0x03)
     expect(even[even.length - 1]).toBe(0xab) // OP_CHECKSIGECDSA
     expect(cardRedeemScript(cardState(key, records, OwnerType.Pubkey, SPENDER))).toHaveLength(108)
+  })
+
+  it('sweeps a script-hash spender by witness and never by signature', () => {
+    const p2sh = cardState(key, records, OwnerType.ScriptHash, SPENDER)
+    expect(() => sweepSigScript(p2sh)).toThrow(/by witness/)
+    expect(toHex(sweepSigScriptByWitness(p2sh, 0)).slice(0, 2)).toBe('00')
+    expect(toHex(sweepSigScriptByWitness(p2sh, 16)).slice(0, 2)).toBe('60')
+    expect(toHex(sweepSigScriptByWitness(p2sh, 17)).slice(0, 4)).toBe('0111')
+    expect(toHex(sweepSigScriptByWitness(p2sh, 128)).slice(0, 6)).toBe('028000')
+    expect(() => sweepSigScriptByWitness(p2sh, -1)).toThrow(CardError)
+    expect(() => sweepSigScriptByWitness(cardState(key, records, OwnerType.Pubkey, SPENDER), 1)).toThrow(CardError)
   })
 
   it('refuses a sweep signature of the wrong length', () => {

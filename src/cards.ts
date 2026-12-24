@@ -12,6 +12,14 @@ import { OwnerType, isOwnerType, isSpenderType } from './state.js'
 
 export { isSpenderType }
 
+/**
+ * Whether a scheme can sweep a card: a key, or a P2SH script hash. A script-hash spender sweeps
+ * by spending an input that its address pays, in the same transaction.
+ */
+export function isCardSpenderType(spenderType: number): boolean {
+  return isSpenderType(spenderType) || spenderType === OwnerType.ScriptHash
+}
+
 /** The value that every minted card holds, in sompi. It is 0.5 KAS, reclaimed on update and on sweep. */
 export const CARD_VALUE = 50_000_000
 
@@ -383,9 +391,12 @@ export interface CardState {
   key: Uint8Array
   /** `blake3(record blob)`. */
   records: Uint8Array
-  /** The key scheme that can sweep the card: {@link OwnerType.Pubkey} or one of the two ECDSA parities. */
+  /**
+   * The scheme that can sweep the card: {@link OwnerType.Pubkey}, one of the two ECDSA parities, or
+   * {@link OwnerType.ScriptHash}.
+   */
   spenderType: number
-  /** The spender's key: an x-only schnorr key, or an ECDSA key's x with its parity in the scheme. */
+  /** An x-only schnorr key, an ECDSA key's x with its parity in the scheme, or a script hash. */
   spender: Uint8Array
 }
 
@@ -394,9 +405,10 @@ function bytes32(b: Uint8Array, what: string): Uint8Array {
   return b
 }
 
-/** A card state. This function refuses one that no key can ever sweep. */
+/** A card state. This function refuses one that nothing can ever sweep. */
 export function cardState(key: Uint8Array, records: Uint8Array, spenderType: number, spender: Uint8Array): CardState {
-  if (!isSpenderType(spenderType)) throw new CardError(`a card's spender is a key: scheme ${spenderType} has none`)
+  if (!isCardSpenderType(spenderType))
+    throw new CardError(`a card's spender is a key or a script hash: scheme ${spenderType} is neither`)
   bytes32(spender, 'spender')
   if (spender.every((b) => b === 0)) throw new CardError("a card's spender is zero, which no key can satisfy")
   return { key: bytes32(key, 'key'), records: bytes32(records, 'records'), spenderType, spender }
@@ -416,6 +428,9 @@ const OP_EQUALVERIFY = 0x88
 const OP_CHECKSIG = 0xac
 const OP_CHECKSIGECDSA = 0xab
 const OP_PUSHDATA1 = 0x4c
+const OP_EQUAL = 0x87
+const OP_BLAKE2B = 0xaa
+const OP_TXINPUTSPK = 0xbf
 
 /** A minimal data push, for the lengths a card script carries. */
 function push(data: Uint8Array): Uint8Array {
@@ -427,16 +442,23 @@ function push(data: Uint8Array): Uint8Array {
 /**
  * The redeem script:
  * `<key> <records> OP_DROP OP_DROP <magic> OP_EQUALVERIFY <spender> OP_CHECKSIG`,
- * with `OP_CHECKSIGECDSA` over the compressed key for an ECDSA spender.
+ * with `OP_CHECKSIGECDSA` over the compressed key for an ECDSA spender. A script-hash spender
+ * ends `OP_TXINPUTSPK <0x0000 ‖ P2SH(spender)> OP_EQUAL`, over the input that the sweep names.
  */
 export function cardRedeemScript(state: CardState): Uint8Array {
   const spender =
     state.spenderType === OwnerType.Pubkey
       ? concat(push(state.spender), Uint8Array.of(OP_CHECKSIG))
-      : concat(
-          push(concat(Uint8Array.of(0x02 | (state.spenderType & 1)), state.spender)),
-          Uint8Array.of(OP_CHECKSIGECDSA)
-        )
+      : state.spenderType === OwnerType.ScriptHash
+        ? concat(
+            Uint8Array.of(OP_TXINPUTSPK),
+            push(concat(Uint8Array.of(0, 0, OP_BLAKE2B, 0x20), state.spender, Uint8Array.of(OP_EQUAL))),
+            Uint8Array.of(OP_EQUAL)
+          )
+        : concat(
+            push(concat(Uint8Array.of(0x02 | (state.spenderType & 1)), state.spender)),
+            Uint8Array.of(OP_CHECKSIGECDSA)
+          )
   return concat(
     push(state.key),
     push(state.records),
@@ -460,10 +482,34 @@ export function cardAddress(prefix: string, state: CardState): string {
 /** The 65 zero bytes that a sweep carries until the spender signs. */
 export const CARD_SIG_PLACEHOLDER = new Uint8Array(65)
 
-/** The signature script that a sweep spends with: `<sig> <magic> <redeem>`. */
+/** The signature script that a key spender's sweep spends with: `<sig> <magic> <redeem>`. */
 export function sweepSigScript(state: CardState, sig: Uint8Array = CARD_SIG_PLACEHOLDER): Uint8Array {
+  if (state.spenderType === OwnerType.ScriptHash)
+    throw new CardError('a script-hash spender sweeps by witness, with sweepSigScriptByWitness')
   if (sig.length !== 65) throw new CardError(`a sweep signature is 65 bytes, got ${sig.length}`)
   return concat(push(sig), push(CARD_MAGIC), push(cardRedeemScript(state)))
+}
+
+/** A script number push, as the script engine reads a small non-negative int. */
+function pushIndex(n: number): Uint8Array {
+  if (n === 0) return Uint8Array.of(0x00)
+  if (n <= 16) return Uint8Array.of(0x50 + n)
+  const bytes: number[] = []
+  for (let v = n; v > 0; v = Math.floor(v / 256)) bytes.push(v % 256)
+  if (bytes[bytes.length - 1]! & 0x80) bytes.push(0)
+  return push(Uint8Array.from(bytes))
+}
+
+/**
+ * The signature script that a script-hash spender's sweep spends with:
+ * `<witness> <magic> <redeem>`. Input `witness` of the same transaction must pay from the
+ * spender's address.
+ */
+export function sweepSigScriptByWitness(state: CardState, witness: number): Uint8Array {
+  if (state.spenderType !== OwnerType.ScriptHash) throw new CardError('only a script-hash spender sweeps by witness')
+  if (!Number.isInteger(witness) || witness < 0 || witness > 0xffff_ffff)
+    throw new CardError(`a witness is an input index, not ${witness}`)
+  return concat(pushIndex(witness), push(CARD_MAGIC), push(cardRedeemScript(state)))
 }
 
 /** A card to mint. The state commits to the blob. */
@@ -536,7 +582,7 @@ export interface DeedFinding {
  * 3. The blob hashes to the `records` field the card's script commits to.
  * 4. The blob is at most {@link CARD_BLOB_MAX} bytes.
  * 5. The card's deed resolves, its key is that deed's, and no covenant id owns the deed, so a
- *    card for a released, evicted or escrowed name is inert.
+ *    card for a released or escrowed name is inert.
  *
  * This function throws a {@link CardError} naming the rule that failed. The caller settles the
  * deed half of rule 5 and derives the rule 1 address with {@link cardAddress}, and this function
@@ -545,6 +591,10 @@ export interface DeedFinding {
  * `deed` is the deed UTXO the name and its owner derive. `cardUtxo` is what the node holds at the
  * card's address. `blob` is the bytes whoever handed over the card claims it commits to. The
  * outpoint index in rule 2 is what gives one name one live card.
+ *
+ * Rule 6 takes a card only from a transaction that kept the deed's owner, a register or a records
+ * save, and that redeems no listing. A node does not serve that transaction, so the API applies
+ * rule 6, and a client takes a card only from the API's listing and never from the node alone.
  */
 export function verifyCard(
   deed: DeedFinding,

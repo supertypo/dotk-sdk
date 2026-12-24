@@ -39,6 +39,7 @@ export {
   recordsOf,
   putRecord,
   isSpenderType,
+  isCardSpenderType,
   cardState,
   encodeCardState,
   decodeCardState,
@@ -46,6 +47,7 @@ export {
   cardScriptPublicKey,
   cardAddress,
   sweepSigScript,
+  sweepSigScriptByWitness,
   encodeCardPayload,
   decodeCardPayload,
   verifyCard,
@@ -78,24 +80,38 @@ export type {
   GapOut,
   NeighbourGaps,
   BlockRef,
+  CommitOut,
+  CommitsResponse,
 } from './api.js'
 export { DEPLOYMENTS, DEPLOYMENT_NETWORKS, DIRECTORIES, deploymentFor, directoryFor } from './deployments.js'
+export {
+  MAX_FUNDER_SPK_LEN,
+  encodeCommitState,
+  commitment,
+  funderHash,
+  cardHash,
+  encodeCommitPayload,
+  decodeCommitPayload,
+} from './commit.js'
+export type { CommitState, CommitPayload } from './commit.js'
 export type { Manifest, Params, Registry, AbiType, AbiEntry, AbiContract, AbiArtifact } from './manifest.js'
-export { MANIFEST_VERSION, MANIFEST_VERSIONS, feeForName, prefixFor } from './manifest.js'
+export { MANIFEST_VERSION, feeForName, prefixFor } from './manifest.js'
 export { Template } from './template.js'
 export type { CompiledArtifact } from './template.js'
 export {
   encodeActiveDeedState,
-  encodePendingDeedState,
   encodeGapState,
+  isFrontier,
+  isOpen,
+  gapContains,
   STATUS_ACTIVE,
-  STATUS_PENDING,
   DEED_STATE_LEN,
   GAP_STATE_LEN,
 } from './state.js'
+export type { GapState } from './state.js'
 export { toHex, fromHex, hex32, concat, equal, lessThan, utf8 } from './bytes.js'
 export { blake3, blake2b256 } from './hash.js'
-export { ownerOfParsed, ownerAddress, parseAddress, checkPayload } from './owner.js'
+export { ownerOfParsed, ownerAddress, ownerScriptPublicKey, parseAddress, checkPayload } from './owner.js'
 export type { OwnerBytes } from './owner.js'
 export { encodeAddress, decodeAddress, Version, NETWORK_PREFIXES } from './bech32.js'
 export type { Address, NetworkPrefix } from './bech32.js'

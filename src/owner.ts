@@ -1,5 +1,6 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { type Address, Version, decodeAddress, encodeAddress } from './bech32.js'
+import { concat } from './bytes.js'
 import { InvalidAddressError, SubnameError } from './errors.js'
 import { OwnerType, isOwnerType, isSpenderType } from './state.js'
 
@@ -56,6 +57,28 @@ export function ownerAddress(prefix: string, ownerType: number, owner: Uint8Arra
       return undefined
     default:
       throw new InvalidAddressError(`unknown owner type ${ownerType}`)
+  }
+}
+
+/**
+ * The versioned script public key that pays an owner, or null for a covenant id. A register
+ * mints a card only when its funder pays from this script.
+ */
+export function ownerScriptPublicKey(ownerType: number, owner: Uint8Array): Uint8Array | null {
+  if (owner.length !== 32) throw new TypeError('owner must be 32 bytes')
+  const version = Uint8Array.of(0, 0)
+  switch (ownerType) {
+    case OwnerType.Pubkey:
+      return concat(version, Uint8Array.of(0x20), owner, Uint8Array.of(0xac))
+    case OwnerType.P2pkEcdsaEven:
+    case OwnerType.P2pkEcdsaOdd:
+      return concat(version, Uint8Array.of(0x21, 0x02 | (ownerType & 1)), owner, Uint8Array.of(0xab))
+    case OwnerType.ScriptHash:
+      return concat(version, Uint8Array.of(0xaa, 0x20), owner, Uint8Array.of(0x87))
+    case OwnerType.CovenantId:
+      return null
+    default:
+      throw new TypeError(`unknown owner scheme ${ownerType}`)
   }
 }
 

@@ -11,9 +11,9 @@ outside it receives the generated inputs as reviewed files of this repository an
 them. A change that needs them refreshed says so in its pull request, and a maintainer runs the
 generator.
 
-A clone standing alone runs the whole suite and packs a tarball of its own. The placeholder
-check reads the tracked deployment manifests, which `DOTK_SDK_MANIFESTS` names, so a clone
-without them packs with that check skipped and says so. A publish refuses without them.
+A clone standing alone runs the whole suite and packs a tarball of its own. The release gate reads
+the tracked deployment manifests, which `DOTK_SDK_MANIFESTS` names, so a clone without them packs
+with that check skipped and says so. A publish refuses without them.
 
 One topic, one place. Describe only the current state. Never write "used to", "no longer", or
 change history, in documentation or in code comments.
@@ -24,7 +24,8 @@ The maintainers generate everything under `src/generated/` from the reference im
 commit it here. Never edit one of these files by hand, and never write a new one here.
 
 - `src/generated/<network>/genesis.ts` is a deployment manifest, one per registry this package can
-  address. The package judges every answer by that identity.
+  address. The package judges every answer by that identity. `src/deployments.ts` says how to add a
+  network.
 - `src/generated/<network>/vectors.json` is the corpus, the conformance test vectors computed
   from that same manifest by the reference implementation. The tests replay the corpus, so the
   TypeScript can only agree with it or fail.
@@ -70,8 +71,8 @@ must not break:
   doubled version path answers every route with a 404.
 
 This package carries no compiled code, no wasm and no Rust. It re-implements the pure derivations
-in TypeScript: name normalization, state encoding, deed and gap addresses, and card codecs. The
-corpus pins them wherever it has a section for them.
+in TypeScript: name normalization, state encoding, deed, gap and commit addresses, and card codecs.
+The corpus pins them wherever it has a section for them.
 
 ## Writing style
 
@@ -191,12 +192,10 @@ DOTK_SDK_MANIFESTS=<the directory of tracked manifests> npm publish
 `prepack` runs `tools/check-release.mjs` and then builds, so a tarball never carries a stale
 `dist` or none at all.
 
-`prepublishOnly` runs the same gate with `--strict`. That mode refuses a publish where
-`DOTK_SDK_MANIFESTS` names no directory holding `genesis.example.json` and every
-`genesis.<network>.json`, so a release cannot skip the check by leaving the variable unset. The
-gate refuses a bundled module built from the example manifest unless a tracked deployment for the
-same network carries that registry too. It refuses outright with no registry listed in
-`src/deployments.ts`. The parent workspace's notes say why the example needs that treatment.
+`prepublishOnly` runs the same gate with `--strict`, which refuses a publish where
+`DOTK_SDK_MANIFESTS` is unset. The gate refuses a bundled module whose registry is not the one in
+the tracked `genesis.v2.<network>.json`, and a tracked one that `src/deployments.ts` does not
+import.
 
 Never publish around the gate. Commit the bump and push.
 

@@ -69,23 +69,6 @@ export function keyBytesOf(name: string): Uint8Array {
   return blake3(utf8.encode(name))
 }
 
-/**
- * The claim a registration publishes at `split`: `blake3(name ‖ ownerType ‖ owner)`.
- *
- * Only the party who chose the owner can satisfy it, which makes a registration hash-blind and
- * theft-proof. The scheme byte is inside the commitment, so the claim fully determines the deed
- * that its reveal mints.
- */
-export function claimOf(name: string, ownerType: number, owner: Uint8Array): Uint8Array {
-  if (owner.length !== 32) throw new TypeError(`owner must be 32 bytes, got ${owner.length}`)
-  const bare = utf8.encode(name)
-  const buf = new Uint8Array(bare.length + 33)
-  buf.set(bare)
-  buf[bare.length] = ownerType
-  buf.set(owner, bare.length + 1)
-  return blake3(buf)
-}
-
 /** The deed's name field: the bare name zero-padded to 32 bytes. */
 export function paddedName(name: string): Uint8Array {
   validate(name)

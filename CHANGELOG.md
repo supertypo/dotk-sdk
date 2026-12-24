@@ -2,6 +2,40 @@
 
 The record starts at 1.2.0.
 
+## 3.0.0
+
+This version reads the new dotk registry, which holds every name of the one that version 2 reads.
+Upgrade `@dotk/sdk` and `@dotk/sdk-tx` together. It carries testnet-10, and mainnet follows when its
+registry exists. To read the earlier registry, stay on version 2 and point `api` at the host that
+serves it.
+
+To upgrade from version 2:
+
+- Name a `network`. Until mainnet is there, a client without one throws `ConfigError`.
+- A registration is a commit and a register, with no PENDING deed between them. Remove
+  `pendingDeedAddress`, `claimOf`, `verifyPending`, `names.claimOf`, `encodePendingDeedState` and
+  `STATUS_PENDING`. `Lookup` has no `pending` answer, and `Health` and the API types have no
+  `pending` count.
+- `Quote.deposit` becomes `commitStake`. `params` loses `deposit` and `t_evict`, and gains
+  `commit_stake`, `refund_fee`, `t_commit`, `open_daa`, `cutoff_daa`, `review_daa`, `predecessor`
+  and `migration_authority_spk`. Registrations open at the DAA score `params.open_daa`.
+- `encodeGapState` takes one `GapState`, which adds `root`, `count` and `next` to the bounds, and so
+  does `GapOut`. A `genesis` manifest has version 7 and a third template, `commit`.
+  `MANIFEST_VERSIONS` is removed.
+- `Api.name` reads an absent name from a `not_found` only where the body names the client's registry.
+  One that names none throws `ApiError`, and one that names another throws `RegistryMismatchError`.
+- A history entry names its registry in `registry`, this one or its predecessor.
+
+New:
+
+- `cardsOf` reads every page of a long card list. `Api.spenderCards` takes `after`, and its answer
+  carries `next`.
+- `Api.commits` lists the live commits that an address funded.
+- A P2SH script hash can sweep a card, by witness, with `sweepSigScriptByWitness`. `cardsOf` accepts a
+  script address, and `isCardSpenderType` names the schemes that can sweep.
+- `commitment`, `funderHash`, `cardHash`, `encodeCommitState`, `ownerScriptPublicKey` and the commit
+  payload codec derive what a registration commits to.
+
 ## 2.1.0
 
 - Rule 5 refuses a card beside a name in escrow. A card listed for a deed that a covenant id

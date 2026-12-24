@@ -6,11 +6,14 @@ name. It also says whether a name is free. It only reads, and nothing here needs
 One call does what most integrators need. `recipientFor` takes whatever a person typed, a name, a
 subname or an address, and answers the address to pay, or why there is none. The narrower calls
 below it answer more about one kind of input, and a field reaches for them when it wants the
-records behind a name, or to tell a free name from one still registering.
+records behind a name, or to tell a free name from a held one.
 
 ```bash
 npm install @dotk/sdk
 ```
+
+This version carries the registry of testnet-10. It carries none for mainnet yet, so a client
+without a `network` throws `ConfigError`. On mainnet, stay on version 2.
 
 It runs on Node 22.12 or later, and in evergreen browsers. Its typings name `fetch` and
 `AbortSignal`, so a TypeScript consumer compiles with the `DOM` library or `@types/node` in its
@@ -28,7 +31,7 @@ import { Dotk } from '@dotk/sdk'
 declare function pay(address: string, caption?: string): void
 declare function show(why?: string): void // a tag from the table below, or the name rule's words
 
-const dotk = new Dotk()
+const dotk = new Dotk({ network: 'testnet-10' })
 const r = await dotk.recipientFor(input) // never throws on the input
 
 switch (r.kind) {
@@ -55,17 +58,17 @@ two `parent` shapes apart, because `fault` is a string on both and narrows nothi
 
 The tags a `Recipient` carries that no other answer does:
 
-| Tag                 | On        | When                                                                                      |
-| ------------------- | --------- | ----------------------------------------------------------------------------------------- |
-| `unresolved`        | a name    | the API serves no active registration: free, registering, owner unknown, or an API behind |
-| `in-covenant`       | a name    | a covenant holds the name, and a covenant has no address to pay                           |
-| `parent-unresolved` | a subname | the parent is `unresolved`, so there is no card to read                                   |
+| Tag                 | On        | When                                                                         |
+| ------------------- | --------- | ---------------------------------------------------------------------------- |
+| `unresolved`        | a name    | the API serves no active registration: free, owner unknown, or an API behind |
+| `in-covenant`       | a name    | a covenant holds the name, and a covenant has no address to pay              |
+| `parent-unresolved` | a subname | the parent is `unresolved`, so there is no card to read                      |
 
 A subname carries the tags of the table under Subnames besides, except `refuted`, where
 `recipientFor` throws `RefutedError` instead. `fault` is optional in the type and always set where
 `address` is null, which is why `show` takes an optional string. A tag you do not know is a
-refusal. `lookup` tells the first three causes of `unresolved` apart, and `status().caughtUp`
-shows the fourth.
+refusal. `lookup` tells the first two causes of `unresolved` apart, and `status().caughtUp`
+shows the third.
 
 A wallet that pays no subnames answers the `subname` case with a refusal, such as
 `case 'subname': return show('not supported')`, and never drops it, or that input gets no message
@@ -79,7 +82,7 @@ Each narrower call is an alternative for a field that wants more about one kind 
 `resolveSubname(subname)` answers a subname in full: the payee, the fault, and the parent's own
 answer. `addressFor(name)` and `payeeFor(subname)` answer the address and nothing else, for code
 that already knows what it holds. `classify(input)` sorts the input without asking the network,
-and `lookup(name)` tells a free name from one still registering.
+and `lookup(name)` tells a free name from a held one.
 
 The same field by hand, for a wallet that wants `lookup`'s answer on a name that does not pay:
 
@@ -90,7 +93,7 @@ if (typed.kind === 'address') pay(typed.address)
 else if (typed.kind === 'name') {
   const to = await dotk.addressFor(typed.name)
   if (to) pay(to)
-  else show((await dotk.lookup(typed.name)).kind) // active under a covenant, pending, ownerUnknown, or free
+  else show((await dotk.lookup(typed.name)).kind) // active under a covenant, ownerUnknown, or free
 } else if (typed.kind === 'subname') {
   const to = await dotk.payeeFor(typed.display) // `bob.alice.k`, set by the owner of `alice.k`
   if (to) pay(to)
@@ -101,15 +104,13 @@ else if (typed.kind === 'name') {
 `addressFor` answers `null` in two cases. Nobody owns the name, or a covenant owns it. A covenant
 has no address to pay.
 
-`lookup` says which case you have. It gives one of four answers:
+`lookup` says which case you have. It gives one of three answers:
 
 - An ACTIVE name
-- A name that is still registering
 - A name whose owner the API cannot name right now
 - A key that nobody holds
 
-`available`, `resolveName` and `recipientFor` fold the middle two into their own answer. A field
-that must not invite a payment into a half-finished registration therefore asks `lookup`.
+`available`, `resolveName` and `recipientFor` fold the second one into their own answer.
 
 ## A name for an address
 
@@ -136,9 +137,9 @@ Use these calls to show a name. To send value, go the other way, through `recipi
 ## Records
 
 A name can carry records, such as a URL, an avatar, a GitHub handle and a `primary` flag. They live
-in a card. A card is a small output that the owner's last transfer minted beside the deed. A name
-holds one card, so its records reach you as a single map. `recipientFor` carries no records for a
-name, and `resolveName` is the call for them:
+in a card. A card is a small output that the owner minted beside the deed, at a registration or a
+records save. A name holds one card, so its records reach you as a single map. `recipientFor`
+carries no records for a name, and `resolveName` is the call for them:
 
 ```ts
 const found = await dotk.resolveName('kaspa.k')
@@ -155,7 +156,10 @@ recognize arrives as `{ opaque: '<hex>' }`, the exact bytes of one CBOR item. Ke
 
 With a node, the client proves the card against the chain before its records count, and answers
 `proven: true`. A card that the chain refutes leaves `records` empty. Without a node, `proven` is
-null and you are taking the API's word. `cardsOf(address)` lists the cards that a key can reclaim.
+null and you are taking the API's word. A card counts only where its transaction kept the deed's
+owner, and no node serves that transaction, so the client takes a card only from the API's listing.
+A card on a sale or a gift counts for nobody. `cardsOf(address)` lists the cards that a key can
+reclaim.
 
 ### Subnames
 
@@ -255,21 +259,18 @@ the one call for a send field, and the rest each answer one kind of input.
 | `namesOfMany(addresses)`     | `namesOf` for every address                                                                                                                                               |
 | `displayNameFor(address)`    | the one name to show, or null                                                                                                                                             |
 | `displayNamesFor(addresses)` | `displayNameFor` for every address                                                                                                                                        |
-| `available(name)`            | whether the name can be registered now                                                                                                                                    |
+| `available(name)`            | whether the name is free                                                                                                                                                  |
 | `availableMany(names)`       | `available` for every name                                                                                                                                                |
-| `lookup(name)`               | `active` \| `pending` \| `ownerUnknown` \| `free`                                                                                                                         |
+| `lookup(name)`               | `active` \| `ownerUnknown` \| `free`                                                                                                                                      |
 | `history(name, page?)`       | `{ entries, total, complete, … }`, newest first                                                                                                                           |
 | `status()`                   | `{ sameRegistry, healthy, behind, active, … }`                                                                                                                            |
-| `quote(name)`                | what registering costs, in sompi: `fee`, the tier paid to the devfund, `bond`, `deposit`, `gapValue`, `lockedValue` and `totalToFund`, which is what the wallet must hold |
+| `quote(name)`                | what registering costs, in sompi: `fee`, the tier for the devfund, `bond`, `commitStake`, `gapValue`, `lockedValue` and `totalToFund`, which is what the wallet must hold |
 | `verify(name, address)`      | whether the node holds that deed                                                                                                                                          |
-| `verifyPending(name, addr)`  | whether the node holds that registration's PENDING deed                                                                                                                   |
 | `normalize(input)`           | the bare on-chain name. An input that cannot be one throws                                                                                                                |
 | `display(name)`              | how readers show it, `'kaspa.k'`                                                                                                                                          |
 | `keyOf(name)`                | the name key, `blake3(name)`, hex                                                                                                                                         |
 | `ownerOf(address)`           | `{ ownerType, owner }`, the record a deed stores                                                                                                                          |
 | `deedAddress(name, address)` | the deed address for `name` under the owner `address`                                                                                                                     |
-| `pendingDeedAddress(n, a)`   | where a registration of `n` by `a` sits before it completes                                                                                                               |
-| `claimOf(name, address)`     | the claim that registration publishes, hex                                                                                                                                |
 
 `resolveName` answers `address: null` for a name a covenant owns, and carries `ownerCovenantId`.
 
@@ -356,7 +357,7 @@ code. Without a node, nothing is proven and nothing is refuted.
 ```ts
 import { Dotk, fromWasm, fromWrpcJson, fromGrpc } from '@dotk/sdk'
 
-const dotk = new Dotk({ node: fromWasm(() => rpcClient) })
+const dotk = new Dotk({ network: 'testnet-10', node: fromWasm(() => rpcClient) })
 ```
 
 ```ts
@@ -386,7 +387,7 @@ names. It throws `NodeError` where a card has to be proven. `daaScore` orders tw
 
 ```ts
 new Dotk({
-  api: 'https://api.dotk.name', // the base, without a version; `null` leaves only offline calls
+  api: 'https://api-tn10.dotk.name', // the base, without a version; `null` leaves only offline calls
   node: fromWasm(() => rpc), // no default
   timeoutMs: 20_000, // the default; `null` waits for ever
   concurrency: 6, // API requests in flight at once in a batch call
@@ -412,8 +413,18 @@ refuses.
 `DEPLOYMENT_NETWORKS` lists. Every manifest is built in and none is fetched, so an API can never
 supply the identity that you judge that same API by. Naming a network that the package does not
 carry throws, because every address derived under it belongs to a registry that is not there.
-Leave `network` out, and you get mainnet where this build carries it, and otherwise the single
-registry that it does carry.
+Leave `network` out, and you get mainnet.
+
+## When registrations open
+
+A registry accepts registrations from the DAA score `dotk.params.open_daa`. A transfer, a records
+save and a release work before it. `available` does not read the chain's DAA score, so a free name
+answers `true` before the opening. `@dotk/sdk-tx` refuses to build the registration until the node
+reports that score.
+
+A registry can hold names that a migration moved in from an earlier one, `params.predecessor`. The
+history of such a name begins there, and each entry names its registry in `registry`. The client
+reads nothing else of the predecessor, and it proves no deed of it.
 
 ## Errors
 

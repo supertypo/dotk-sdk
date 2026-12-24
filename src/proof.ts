@@ -14,7 +14,7 @@ import {
   cardAddress,
   cardState,
   decodeRecords,
-  isSpenderType,
+  isCardSpenderType,
   putRecord,
   recordsOf,
   verifyCard,
@@ -61,7 +61,8 @@ export function cardOf(prefix: string, out: CardOut, name?: string): Card {
   if (name !== undefined && !equal(key, names.keyBytesOf(name))) {
     throw new TypeError(`a card listed under ${name} is for another key`)
   }
-  if (!isSpenderType(out.spenderType)) throw new TypeError(`card spender scheme ${out.spenderType} is not a key`)
+  if (!isCardSpenderType(out.spenderType))
+    throw new TypeError(`card spender scheme ${out.spenderType} is not a key or a script hash`)
   // Rule 4's bound, applied before the decode rather than inside it. The blob is the one
   // field of a card whose size the API chooses, and it is hex, so it costs twice its bytes.
   if (out.blob.length > 2 * CARD_BLOB_MAX)

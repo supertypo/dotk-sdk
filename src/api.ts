@@ -60,19 +60,21 @@ export interface CardOut {
   live: boolean
 }
 
-/** `GET /spenders/{spenderType}/{spender}/cards`: every unswept card that one key can sweep, live or retired. */
+/** `GET /spenders/{spenderType}/{spender}/cards`: a page of the unswept cards that one key can sweep, live or retired. */
 export interface SpenderCardsResponse {
   spenderType: number
   spender: string
   address: string
   cards: CardOut[]
+  /** Pass it as `after` for the next page. Absent on the last page. */
+  next?: string | undefined
   registryCovenantId: string
 }
 
 /** `GET /names/{name}/key` and `GET /keys/{key}` */
 export interface KeyResponse {
   key: string
-  kind: 'active' | 'pending' | 'ownerUnknown' | 'free'
+  kind: 'active' | 'ownerUnknown' | 'free'
   name?: string | undefined
   /** The key's own deed. Absent for a free key, and for one whose owner is unknown. */
   deed?: DeedOut | undefined
@@ -87,10 +89,16 @@ export interface KeyResponse {
   provenAt?: number | undefined
 }
 
-/** One gap's open interval, hex. */
+/** One gap, hex: its open interval and its migration fields. Its address hashes from all five. */
 export interface GapOut {
   lo: string
   hi: string
+  /** The root of the migration list. */
+  root?: string | undefined
+  /** The number of names in the migration list. */
+  count?: number | undefined
+  /** The index of the next name to migrate. */
+  next?: number | undefined
 }
 
 /** The two gaps that flank a live key. Each field name is the merge seat that its gap takes. */
@@ -101,18 +109,14 @@ export interface NeighbourGaps {
 
 /**
  * One deed as the registry holds it, plus the address it lives at. That address also hashes from
- * `key` and the padded `name`, both on the enclosing {@link KeyResponse}. An ACTIVE deed carries
- * the owner pair, and a PENDING deed carries `claim`.
+ * `key` and the padded `name`, both on the enclosing {@link KeyResponse}.
  */
 export interface DeedOut {
   status: string
-  /** ACTIVE only. */
   ownerType?: number | undefined
   owner?: string | undefined
   /** `P2SH(deed template ‖ the deed's state)`: the address to probe against a node. */
   deedAddress: string
-  /** PENDING only: the claim hash that the split committed to. */
-  claim?: string | undefined
   outpointTxid?: string | undefined
   outpointIndex?: number | undefined
   acceptedDaa?: number | undefined
@@ -121,9 +125,11 @@ export interface DeedOut {
 /** One thing that happened to a key, and the deed that it left behind. */
 export interface HistoryEntry {
   /**
-   * `register` · `activate` · `transfer` · `release` · `evict` · `discover` · `sweep`. A
-   * `sweep` is a card spent on its own. It takes a name's records away and leaves the deed
-   * where it was.
+   * `register` · `activate` · `transfer` · `release` · `evict` · `discover` · `sweep` ·
+   * `migrate`. A `sweep` is a card spent on its own. It takes a name's records away and leaves
+   * the deed where it was. A `migrate` moves a name in from the predecessor registry. A
+   * registration on this registry is an `activate`. Only the predecessor has a `register`, an
+   * `evict` and a `claim`.
    */
   op: string
   /** Apply order within the accepting block, so a reader reproduces the page's order. */
@@ -144,6 +150,8 @@ export interface HistoryEntry {
    * the records alone.
    */
   cardChange?: string | undefined
+  /** The covenant id of the registry that the entry happened in, this one or its predecessor. */
+  registry?: string | undefined
 }
 
 /** `GET /keys/{key}/history`, newest first. */
@@ -162,7 +170,6 @@ export interface HistoryResponse {
 /** Registry totals. The deed counts are the sums of `keysByPrefix`. */
 export interface KeyspaceTotals {
   active: number
-  pending: number
   ownerUnknown: number
   gaps: number
 }
@@ -170,7 +177,6 @@ export interface KeyspaceTotals {
 /** Where the registered keys fall: one bucket per leading key byte, so 256 of each. */
 export interface KeysByPrefix {
   active: number[]
-  pending: number[]
   ownerUnknown: number[]
 }
 
@@ -231,11 +237,30 @@ export interface HealthResponse {
   netBps: number
   /** Live ACTIVE names. The same number that `/keyspace` calls `totals.active`. */
   active: number
-  pending: number
   /** Rows whose key is proven registered but whose owner is not yet named. These rows are the healing backlog. */
   ownerUnknown: number
   registryCovenantId: string
   network: string
+}
+
+/** One live commit: a registration that no register finished yet. */
+export interface CommitOut {
+  txid: string
+  index: number
+  commitment: string
+  /** Versioned, `0x0000 ‖ script`, as the commit's payload carries it. */
+  funderSpk: string
+  value: number
+  acceptedDaa: number
+  /** The first DAA score at which a register can spend it. */
+  maturesDaa: number
+}
+
+/** `GET /addresses/{address}/commits`: the live commits that an address funded, oldest first. */
+export interface CommitsResponse {
+  address: string
+  commits: CommitOut[]
+  registryCovenantId: string
 }
 
 export interface CallOptions {
@@ -283,7 +308,7 @@ export class Api {
   private readonly timeoutMs: number | null
 
   constructor(options: ApiOptions) {
-    this.registryCovenantId = options.registryCovenantId
+    this.registryCovenantId = options.registryCovenantId.toLowerCase()
     this.fetchFn = options.fetch ?? ((...args) => fetch(...args))
     this.timeoutMs = checkTimeout(options.timeoutMs)
     const base = options.base
@@ -300,13 +325,12 @@ export class Api {
   }
 
   /**
-   * A name's owner, or undefined when the name is not ACTIVE. A registration still PENDING is
-   * absent here too, and so is one whose owner the index cannot name. {@link nameKey} tells them
-   * apart.
+   * A name's owner, or undefined when the name is not ACTIVE. A name whose owner the index cannot
+   * name is absent here too, and {@link nameKey} tells the two apart.
    *
-   * Absence is the API saying `not_found`, never the status alone. A 404 also answers a base
-   * that points somewhere else, and reading that as an unowned name is a confident wrong answer
-   * on the one call that becomes a payment.
+   * Absence is the API saying `not_found`, never the status alone, and its error body naming this
+   * client's registry. A 404 also answers a base that points somewhere else, and reading that as
+   * an unowned name is a confident wrong answer on the one call that becomes a payment.
    */
   async name(name: string, options?: CallOptions): Promise<NameResponse | undefined> {
     return this.get<NameResponse>(`/names/${encodeURIComponent(name)}`, options, 'not_found')
@@ -320,10 +344,7 @@ export class Api {
     return (await this.get<KeyResponse>(`/names/${encodeURIComponent(name)}/key`, options))!
   }
 
-  /**
-   * A key's neighborhood, asked by key. A PENDING row carries no name until the registration
-   * completes, so this is the only way to see one.
-   */
+  /** A key's neighborhood, asked by key. */
   async key(key: string, options?: CallOptions): Promise<KeyResponse> {
     return (await this.get<KeyResponse>(`/keys/${encodeURIComponent(key)}`, options))!
   }
@@ -334,12 +355,17 @@ export class Api {
   }
 
   /**
-   * Every unswept card that a key can sweep, live or retired, asked by the `(spenderType, spender)` pair that a card
-   * stores.
+   * One page of the unswept cards that a key can sweep, live or retired, asked by the `(spenderType, spender)` pair
+   * that a card stores. `after` is the `next` of the page before.
    */
-  async spenderCards(spenderType: number, spender: string, options?: CallOptions): Promise<SpenderCardsResponse> {
+  async spenderCards(
+    spenderType: number,
+    spender: string,
+    options?: { after?: string } & CallOptions
+  ): Promise<SpenderCardsResponse> {
+    const suffix = options?.after === undefined ? '' : `?after=${encodeURIComponent(options.after)}`
     return (await this.get<SpenderCardsResponse>(
-      `/spenders/${spenderType}/${encodeURIComponent(spender)}/cards`,
+      `/spenders/${spenderType}/${encodeURIComponent(spender)}/cards${suffix}`,
       options
     ))!
   }
@@ -367,16 +393,21 @@ export class Api {
   async genesis(options?: CallOptions): Promise<Manifest> {
     return withDeadline('api', this.timeoutMs, options?.signal, async (signal) => {
       const response = await this.fetch('/genesis', signal)
-      if (!response.ok) throw await this.failure(response)
+      if (!response.ok) throw (await this.failure(response)).error
       return this.body<Manifest>(response)
     })
+  }
+
+  /** The live commits that an address funded, oldest first. */
+  async commits(address: string, options?: CallOptions): Promise<CommitsResponse> {
+    return (await this.get<CommitsResponse>(`/addresses/${encodeURIComponent(address)}/commits`, options))!
   }
 
   /** The health body, whether the API called itself healthy (200) or not (503). */
   async health(options?: CallOptions): Promise<HealthResponse> {
     return withDeadline('api', this.timeoutMs, options?.signal, async (signal) => {
       const response = await this.fetch('/health', signal)
-      if (response.status !== ANSWERED && response.status !== 503) throw await this.failure(response)
+      if (response.status !== ANSWERED && response.status !== 503) throw (await this.failure(response)).error
       return this.body<HealthResponse>(response)
     })
   }
@@ -389,17 +420,22 @@ export class Api {
     return withDeadline('api', this.timeoutMs, options?.signal, async (signal) => {
       const response = await this.fetch(path, signal)
       if (!response.ok) {
-        const failure = await this.failure(response)
-        if (absent !== undefined && failure.code === absent) return undefined
-        throw failure
+        const { error, registryCovenantId } = await this.failure(response)
+        if (absent === undefined || error.code !== absent) throw error
+        this.checkRegistry(registryCovenantId, response.status)
+        return undefined
       }
       const body = await this.body<T>(response)
-      if (typeof body.registryCovenantId !== 'string')
-        throw new ApiError('the API answered without a registry covenant id', ANSWERED)
-      if (body.registryCovenantId.toLowerCase() !== this.registryCovenantId)
-        throw new RegistryMismatchError(this.registryCovenantId, body.registryCovenantId)
+      this.checkRegistry(body.registryCovenantId, ANSWERED)
       return body
     })
+  }
+
+  private checkRegistry(registryCovenantId: unknown, status: number): void {
+    if (typeof registryCovenantId !== 'string')
+      throw new ApiError('the API answered without a registry covenant id', status)
+    if (registryCovenantId.toLowerCase() !== this.registryCovenantId)
+      throw new RegistryMismatchError(this.registryCovenantId, registryCovenantId)
   }
 
   private async fetch(path: string, signal: AbortSignal | undefined): Promise<Response> {
@@ -498,22 +534,29 @@ export class Api {
     )
   }
 
-  private async failure(response: Response): Promise<ApiError> {
+  private async failure(response: Response): Promise<{ error: ApiError; registryCovenantId?: unknown }> {
     let detail: string | undefined
     let code: string | undefined
+    let registryCovenantId: unknown
     try {
-      const body = JSON.parse(await this.text(response)) as { error?: string; code?: string }
+      const body = JSON.parse(await this.text(response)) as {
+        error?: string
+        code?: string
+        registryCovenantId?: unknown
+      }
       detail = body.error
       code = body.code
+      registryCovenantId = body.registryCovenantId
     } catch (e) {
       // Not a JSON body, so the status is the message. An oversized one is its own answer.
-      if (e instanceof ApiError) return e
+      if (e instanceof ApiError) return { error: e }
     }
-    return new ApiError(
+    const error = new ApiError(
       `the API answered ${response.status}${detail ? `: ${detail}` : ''}`,
       response.status,
       detail,
       code
     )
+    return { error, registryCovenantId }
   }
 }

@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Dotk, displayOrder } from '../src/dotk.js'
+import { Dotk as Client, displayOrder, type DotkOptions } from '../src/dotk.js'
 import { withDeadline, yieldNow } from '../src/deadline.js'
-import { DEED_STATE_LEN, GAP_STATE_LEN } from '../src/state.js'
 import { feeForName } from '../src/manifest.js'
 import { DEPLOYMENTS, DIRECTORIES, directoryFor } from '../src/deployments.js'
 import {
@@ -35,8 +34,20 @@ const ecdsa = vectors.owner.find((v) => v.network === NET && v.ownerType === 0x8
 const covenantOwner = vectors.owner.find((v) => v.network === NET && v.ownerType === 4)!
 const deedOf = (name: string, ownerType: number) =>
   vectors.deedAddress.find((v) => v.network === NET && v.name === name && v.ownerType === ownerType)!
-const gapOf = (lo: string) => vectors.gapAddress.find((v) => v.lo === lo)!
+/** The one open gap of the corpus that holds the key of `free`. */
+const openGap = vectors.gapAddress.find((v) => !/^0+$/.test(v.lo) && v.next === v.count && !/^f+$/.test(v.hi))!
+const coveringOf = ({ lo, hi, root, count, next }: typeof openGap) => ({ lo, hi, root, count, next })
 const otherPrefix = vectors.owner.find((v) => v.network !== NET && v.address !== null)!.address!
+
+/** The API's answer for a name that its registry does not hold. */
+const notRegistered = { code: 'not_found', error: 'not registered', registryCovenantId: COVENANT_ID }
+
+/** A client of the network that every fixture here answers for. */
+class Dotk extends Client {
+  constructor(options: DotkOptions = {}) {
+    super({ network: NET, ...options })
+  }
+}
 
 type Route = (url: string) => { status: number; body?: unknown } | undefined
 
@@ -79,7 +90,7 @@ const nameBody = (name: string, ownerType: number, owner: string, address?: stri
 })
 
 describe('construction', () => {
-  /** The registry a client works with, which the write half builds on: the network, its prefix, the covenant id and both templates. */
+  /** The registry a client works with, which the write half builds on: the network, its prefix, the covenant id and the params. */
   it('exposes the registry it was built with as protocol', () => {
     const dotk = new Dotk({ api: null })
     const registry = dotk.protocol
@@ -87,8 +98,6 @@ describe('construction', () => {
     expect(registry.registryCovenantId).toBe(COVENANT_ID)
     expect(registry.prefix).toBe(dotk.prefix)
     expect(registry.params).toBe(dotk.params)
-    expect(registry.deed.stateLen).toBe(DEED_STATE_LEN)
-    expect(registry.gap.stateLen).toBe(GAP_STATE_LEN)
   })
 
   /** A deadline is a positive number of milliseconds or null. A zero or a NaN deadline fires at once or never. */
@@ -114,7 +123,9 @@ describe('construction', () => {
     }
     expect(without((m) => delete m['deedAbi'])).toThrow(ConfigError)
     expect(without((m) => ((m['gapAbi'] as Record<string, unknown>)['contracts'] = {}))).toThrow(ConfigError)
+    expect(without((m) => delete m['commitAbi'])).toThrow(ConfigError)
     expect(without((m) => delete m['deedTemplateHash'])).toThrow(ConfigError)
+    expect(without((m) => delete m['params'])).toThrow(ConfigError)
     expect(without((m) => (m['network'] = 7))).toThrow(ConfigError)
     expect(
       without(
@@ -128,8 +139,8 @@ describe('construction', () => {
     expect(without(() => undefined)().network).toBe(NET)
   })
 
-  it('defaults to the bundled registry and the public api', () => {
-    const dotk = new Dotk()
+  it('defaults to the public api of its network', () => {
+    const dotk = new Client({ network: NET })
     expect(dotk.network).toBe(NET)
     expect(dotk.registryCovenantId).toBe(COVENANT_ID)
     expect(dotk.api?.base).toBe(directoryFor(NET) + API_VERSION_PATH)
@@ -173,13 +184,6 @@ describe('construction', () => {
     expect(() => new Dotk({ concurrency: 1.5 })).toThrow(ConfigError)
     expect(() => new Dotk({ concurrency: 1 })).not.toThrow()
   })
-
-  it('refuses a network no bundled registry is on, and addresses each one it carries', () => {
-    const other = NET === 'mainnet' ? 'testnet-10' : 'mainnet'
-    if (DEPLOYMENTS[other]) expect(new Dotk({ network: other }).network).toBe(other)
-    else expect(() => new Dotk({ network: other })).toThrow(ConfigError)
-    expect(() => new Dotk({ network: 'nonsense-net' })).toThrow(ConfigError)
-  })
 })
 
 describe('pure calls', () => {
@@ -204,7 +208,7 @@ describe('pure calls', () => {
     expect(() => dotk.normalize('\uFEFFkaspa')).toThrow(InvalidNameError)
   })
 
-  /** The two figures `quote` computes, against both bundled manifests, where the fee is above the deposit and where it is below. */
+  /** The two figures `quote` computes, against every bundled manifest, where the commit stake covers the rest and where it does not. */
   it('quotes what a registration locks and what it must fund', () => {
     for (const network of Object.keys(DEPLOYMENTS)) {
       const dotk = new Dotk({ api: null, network })
@@ -214,11 +218,11 @@ describe('pure calls', () => {
         expect(q.name).toBe(name)
         expect(q.fee, `${network} ${name}`).toBe(feeForName(p, name))
         expect(q.bond).toBe(p.bond)
-        expect(q.deposit).toBe(p.deposit)
+        expect(q.commitStake).toBe(p.commit_stake)
         expect(q.gapValue).toBe(p.gap_value)
         expect(q.lockedValue, `${network} ${name}`).toBe(p.bond + p.gap_value)
         expect(q.totalToFund, `${network} ${name}`).toBe(
-          p.bond + p.gap_value + Math.max(feeForName(p, name), p.deposit)
+          Math.max(p.bond + p.gap_value + feeForName(p, name), p.commit_stake)
         )
       }
       // The fee follows the name's length, and the name is read as every call reads it.
@@ -287,7 +291,7 @@ describe('resolveName', () => {
       return { status: 200, body: nameBody('kaspa', 0, schnorr.owner, schnorr.address!) }
     if (url.endsWith('/names/a-b9')) return { status: 200, body: nameBody('a-b9', 4, covenantOwner.owner) }
     if (url.endsWith('/names/a')) return { status: 200, body: nameBody('a', 0x85, ecdsa.owner, ecdsa.address!) }
-    if (url.endsWith('/names/free')) return { status: 404, body: { code: 'not_found', error: 'not registered' } }
+    if (url.endsWith('/names/free')) return { status: 404, body: notRegistered }
     if (url.endsWith('/names/other'))
       return { status: 200, body: { ...nameBody('other', 0, schnorr.owner), registryCovenantId: 'ab'.repeat(32) } }
     return undefined
@@ -347,6 +351,38 @@ describe('resolveName', () => {
     await expect(new Dotk({ api: 'http://api.test', fetch: otherCode.fetchFn }).resolveName('kaspa')).rejects.toThrow(
       ApiError
     )
+  })
+
+  it('reads not_found as an unregistered name only from its own registry', async () => {
+    const answering = (body: object) =>
+      new Api({
+        base: 'http://api.test',
+        registryCovenantId: COVENANT_ID,
+        fetch: fakeFetch(() => ({ status: 404, body })).fetchFn,
+      })
+    expect(await answering(notRegistered).name('free')).toBeUndefined()
+    expect(
+      await answering({ ...notRegistered, registryCovenantId: COVENANT_ID.toUpperCase() }).name('free')
+    ).toBeUndefined()
+
+    const silent = await answering({ code: 'not_found', error: 'not registered' })
+      .name('free')
+      .catch((e: unknown) => e)
+    expect(silent).toBeInstanceOf(ApiError)
+    expect(silent).not.toBeInstanceOf(RegistryMismatchError)
+
+    const other = await answering({ ...notRegistered, registryCovenantId: 'ab'.repeat(32) })
+      .name('free')
+      .catch((e: unknown) => e)
+    expect(other).toBeInstanceOf(RegistryMismatchError)
+    expect((other as RegistryMismatchError).actual).toBe('ab'.repeat(32))
+    await expect(
+      new Dotk({
+        api: 'http://api.test',
+        fetch: fakeFetch(() => ({ status: 404, body: { ...notRegistered, registryCovenantId: 'ab'.repeat(32) } }))
+          .fetchFn,
+      }).resolveName('free')
+    ).rejects.toThrow(RegistryMismatchError)
   })
 
   it('derives the owning covenant id rather than adopting the one served beside it', async () => {
@@ -444,8 +480,7 @@ describe('namesOf', () => {
 })
 
 describe('available', () => {
-  const gap = gapOf('00'.repeat(32))
-  const withKey = (kind: string, covering?: { lo: string; hi: string }) => ({
+  const withKey = (kind: string, covering?: object) => ({
     key: 'x',
     kind,
     covering,
@@ -454,35 +489,47 @@ describe('available', () => {
   })
   const { fetchFn } = fakeFetch((url) => {
     if (url.endsWith('/names/kaspa/key')) return { status: 200, body: withKey('active') }
-    if (url.endsWith('/names/pending/key')) return { status: 200, body: withKey('pending') }
-    if (url.endsWith('/names/free/key')) return { status: 200, body: withKey('free', { lo: gap.lo, hi: gap.hi }) }
-    if (url.endsWith('/names/stale/key'))
-      return { status: 200, body: withKey('free', { lo: gap.lo, hi: vectors.keyOf[0]!.key }) }
+    if (url.endsWith('/names/free/key')) return { status: 200, body: withKey('free', coveringOf(openGap)) }
+    if (url.endsWith('/names/stale/key')) return { status: 200, body: withKey('free', coveringOf(openGap)) }
+    if (url.endsWith('/names/bare/key'))
+      return { status: 200, body: withKey('free', { lo: openGap.lo, hi: openGap.hi }) }
     return undefined
   })
 
   it('is the api word without a node', async () => {
     const dotk = new Dotk({ api: 'http://api.test', fetch: fetchFn })
     expect(await dotk.available('kaspa')).toBe(false)
-    expect(await dotk.available('pending')).toBe(false)
     expect(await dotk.available('free')).toBe(true)
   })
 
   it('is proven by the covering gap with a node', async () => {
-    const node = fakeNode([{ address: gap.address, covenantId: COVENANT_ID }])
+    const node = fakeNode([{ address: openGap.address, covenantId: COVENANT_ID }])
     const dotk = new Dotk({ api: 'http://api.test', fetch: fetchFn, node })
     expect(await dotk.available('free')).toBe(true)
-    expect(node.asked[0]).toEqual([gap.address])
+    expect(node.asked[0]).toEqual([openGap.address])
     expect(await new Dotk({ api: 'http://api.test', fetch: fetchFn, node: fakeNode([]) }).available('free')).toBe(false)
   })
 
   it('refuses to answer when the api names a gap that does not cover the key', async () => {
     // The api has contradicted itself. "false" would read as "registered"; nothing is known.
-    const node = fakeNode([{ address: gap.address, covenantId: COVENANT_ID }])
+    const node = fakeNode([{ address: openGap.address, covenantId: COVENANT_ID }])
     await expect(new Dotk({ api: 'http://api.test', fetch: fetchFn, node }).available('stale')).rejects.toThrow(
       /does not contain/
     )
     expect(node.asked).toHaveLength(0)
+  })
+
+  it('is false under a gap whose names did not all migrate, and refuses a gap without those fields', async () => {
+    const closed = vectors.gapAddress.filter((v) => /^0+$/.test(v.root) || v.next < v.count)
+    expect(closed.length).toBeGreaterThan(1)
+    for (const gap of closed) {
+      const { fetchFn } = fakeFetch(() => ({ status: 200, body: withKey('free', coveringOf(gap)) }))
+      const node = fakeNode([{ address: gap.address, covenantId: COVENANT_ID }])
+      expect(await new Dotk({ api: 'http://api.test', fetch: fetchFn, node }).available('free')).toBe(false)
+    }
+    await expect(new Dotk({ api: 'http://api.test', fetch: fetchFn }).available('bare')).rejects.toThrow(
+      /migration fields/
+    )
   })
 
   it('answers a slot for every name asked about', async () => {
@@ -492,7 +539,6 @@ describe('available', () => {
 })
 
 describe('lookup', () => {
-  const gap = gapOf('00'.repeat(32))
   const key = (kind: string, over: Record<string, unknown> = {}) => ({
     key: toHex(keyBytesOf('kaspa')),
     kind,
@@ -507,54 +553,21 @@ describe('lookup', () => {
       return undefined
     }).fetchFn
 
-  it('tells the four states apart, where available collapses three of them', async () => {
-    // `available` answers true for `free` alone and false for the other three, and `resolve`
-    // answers null for everything but `active`.
-    const pending = await new Dotk({ api: 'http://x', fetch: route('pending') }).lookup('kaspa')
-    expect(pending).toMatchObject({ kind: 'pending', name: 'kaspa' })
+  it('tells the three states apart, and refuses a kind it does not know', async () => {
+    await expect(new Dotk({ api: 'http://x', fetch: route('pending') }).lookup('kaspa')).rejects.toThrow(/unknown kind/)
 
     const unknown = await new Dotk({ api: 'http://x', fetch: route('ownerUnknown') }).lookup('kaspa')
     expect(unknown).toMatchObject({ kind: 'ownerUnknown', name: 'kaspa' })
 
     const free = await new Dotk({
       api: 'http://x',
-      fetch: route('free', { covering: { lo: gap.lo, hi: gap.hi } }),
+      fetch: route('free', { covering: coveringOf(openGap) }),
     }).lookup('kaspa')
-    expect(free).toMatchObject({ kind: 'free', covering: { lo: gap.lo, hi: gap.hi } })
+    expect(free).toMatchObject({ kind: 'free', covering: { lo: openGap.lo, hi: openGap.hi } })
 
     const active = await new Dotk({ api: 'http://x', fetch: route('active') }).lookup(' KASPA.k ')
     expect(active.kind).toBe('active')
     expect(active.kind === 'active' && active.resolved.address).toBe(schnorr.address)
-  })
-
-  it('carries the reservation a wallet is waiting on', async () => {
-    const deed = { deedAddress: 'kaspatest:whatever', acceptedDaa: 42 }
-    const found = await new Dotk({ api: 'http://x', fetch: route('pending', { deed }) }).lookup('kaspa')
-    expect(found).toMatchObject({ kind: 'pending', deedAddress: deed.deedAddress, acceptedDaa: 42 })
-  })
-})
-
-describe('a registration before it completes', () => {
-  it('derives the claim and the PENDING deed address the split mints', () => {
-    const dotk = new Dotk({ api: null })
-    // The claim commits to the scheme byte as well as the key, so two owners of one name give
-    // two claims and two addresses.
-    expect(dotk.claimOf('kaspa', schnorr.address!)).not.toBe(dotk.claimOf('kaspa', ecdsa.address!))
-    expect(dotk.pendingDeedAddress('kaspa', schnorr.address!)).not.toBe(dotk.deedAddress('kaspa', schnorr.address!))
-    // Pure and stable: what a wallet derives before broadcasting and asks the node afterwards.
-    expect(dotk.pendingDeedAddress(' KASPA.k ', schnorr.address!)).toBe(
-      dotk.pendingDeedAddress('kaspa', schnorr.address!)
-    )
-  })
-
-  it('is what the node is asked for, and is answered from the node alone', async () => {
-    const dotk0 = new Dotk({ api: null })
-    const pending = dotk0.pendingDeedAddress('kaspa', schnorr.address!)
-    const node = fakeNode([{ address: pending, covenantId: COVENANT_ID }])
-    const dotk = new Dotk({ api: null, node })
-    expect(await dotk.verifyPending('kaspa', schnorr.address!)).toBe(true)
-    expect(node.asked[0]).toEqual([pending])
-    expect(await new Dotk({ api: null, node: fakeNode([]) }).verifyPending('kaspa', schnorr.address!)).toBe(false)
   })
 })
 
@@ -565,7 +578,6 @@ describe('status', () => {
     tipDistance: 0,
     netBps: 10,
     active: 1,
-    pending: 0,
     ownerUnknown: 0,
     registryCovenantId: COVENANT_ID,
     network: NET,
@@ -594,7 +606,6 @@ describe('status', () => {
       behind: null,
       behindSeconds: null,
       active: 1,
-      pending: 0,
       ownerUnknown: 0,
       network: NET,
       registryCovenantId: COVENANT_ID,
@@ -706,13 +717,14 @@ describe('history', () => {
     await expect(new Dotk({ api: 'http://x', fetch: fetchFn }).history('kaspa')).rejects.toThrow(ApiError)
   })
 
-  const entry = (op: string, blueScore: number) => ({
+  const entry = (op: string, blueScore: number, registry?: unknown) => ({
     op,
     blueScore,
     daaScore: blueScore * 2,
     blockTime: 1_750_000_000_000 + blueScore,
     blockHash: 'aa'.repeat(32),
     txid: 'bb'.repeat(32),
+    registry,
   })
   const page = (over: Record<string, unknown> = {}) => ({
     key: 'cc'.repeat(32),
@@ -763,6 +775,19 @@ describe('history', () => {
     await expect(new Dotk({ api: 'http://api.test', fetch: fetchFn }).history('alice')).rejects.toThrow(
       RegistryMismatchError
     )
+  })
+
+  it('reads entries of the predecessor registry, and refuses one of any other', async () => {
+    const historyOf = (...registries: unknown[]) => {
+      const entries = registries.map((id, at) => entry('transfer', 9 - at, id))
+      const { fetchFn } = fakeFetch(() => ({ status: 200, body: page({ entries }) }))
+      return new Dotk({ api: 'http://api.test', fetch: fetchFn }).history('alice')
+    }
+    const old = genesis.params.predecessor
+    const known = [COVENANT_ID, old.toUpperCase(), undefined]
+    expect((await historyOf(...known)).entries.map((e) => e.registry)).toEqual(known)
+    await expect(historyOf(COVENANT_ID, '55'.repeat(32))).rejects.toThrow(ApiError)
+    await expect(historyOf(42)).rejects.toThrow(ApiError)
   })
 
   it('needs the api, and says which call it was', async () => {
@@ -949,7 +974,7 @@ describe('addressFor', () => {
     if (url.endsWith('/names/kaspa'))
       return { status: 200, body: nameBody('kaspa', 0, schnorr.owner, schnorr.address!) }
     if (url.endsWith('/names/a-b9')) return { status: 200, body: nameBody('a-b9', 4, covenantOwner.owner) }
-    if (url.endsWith('/names/free')) return { status: 404, body: { code: 'not_found', error: 'not registered' } }
+    if (url.endsWith('/names/free')) return { status: 404, body: notRegistered }
     return undefined
   })
 
@@ -979,7 +1004,7 @@ describe('batches', () => {
     if (url.endsWith('/names/kaspa'))
       return { status: 200, body: nameBody('kaspa', 0, schnorr.owner, schnorr.address!) }
     if (url.endsWith('/names/a')) return { status: 200, body: nameBody('a', 0x85, ecdsa.owner, ecdsa.address!) }
-    if (url.endsWith('/names/free')) return { status: 404, body: { code: 'not_found', error: 'not registered' } }
+    if (url.endsWith('/names/free')) return { status: 404, body: notRegistered }
     if (url.includes('/addresses/'))
       return {
         status: 200,
@@ -1178,16 +1203,6 @@ describe('deadlines', () => {
   })
 })
 
-describe('the network the client addresses', () => {
-  it('refuses a sibling testnet, not just another prefix', () => {
-    // Every `testnet-*` shares the `kaspatest:` prefix, so the prefix cannot decide this.
-    // testnet-11 is the sibling no registry is deployed on.
-    const sibling = 'testnet-11'
-    expect(() => new Dotk({ network: sibling })).toThrow(ConfigError)
-    expect(new Dotk({ network: NET }).network).toBe(NET)
-  })
-})
-
 describe('available, when the api leaves the question open', () => {
   const body = (over: Record<string, unknown>) => ({
     key: 'x',
@@ -1229,6 +1244,7 @@ describe('the api client underneath', () => {
     await api.address(schnorr.address!)
     await api.nameKey('kaspa')
     await api.key('ab'.repeat(32))
+    await api.commits(schnorr.address!)
     await api.owner(0, 'cd'.repeat(32))
     await api.keyspace()
     await api.health()
@@ -1240,6 +1256,7 @@ describe('the api client underneath', () => {
         `/addresses/${encodeURIComponent(schnorr.address!)}`,
         '/names/kaspa/key',
         `/keys/${'ab'.repeat(32)}`,
+        `/addresses/${encodeURIComponent(schnorr.address!)}/commits`,
         `/owners/0/${'cd'.repeat(32)}`,
         '/keyspace',
         '/health',
@@ -1380,6 +1397,20 @@ describe('cards', () => {
     const found = (await new Dotk({ api: 'http://x', fetch: withCard() }).resolveName('kaspa'))!
     expect(found.card).toBeNull()
     expect(found.records).toEqual({})
+  })
+
+  /**
+   * Rule 6 needs the transaction that minted a card, which no node serves, so only the API applies
+   * it. A card the node holds at output 1 of the deed's transaction, such as one a payer planted in
+   * a sale, never counts unless the API lists it.
+   */
+  it('learns no card from the node where the api lists none', async () => {
+    const node = fakeNode([deed('kaspa', TXID, 5), { address: vector.address, transactionId: TXID, index: 1 }])
+    const found = (await new Dotk({ api: 'http://x', fetch: withCard(), node }).resolveName('kaspa'))!
+    expect(found.proven).toBe(true)
+    expect(found.card).toBeNull()
+    expect(found.records).toEqual({})
+    expect(node.asked.flat()).not.toContain(vector.address)
   })
 
   it('proves a card at output 1 of the deed transaction', async () => {
@@ -1707,9 +1738,31 @@ describe('cards', () => {
     expect(cards[0]).toMatchObject({ name: 'kaspa', address: vector.address, proven: null })
   })
 
-  it('refuses to look up cards for a script address', async () => {
-    const dotk = new Dotk({ api: 'http://x', fetch: fakeFetch(() => undefined).fetchFn })
-    await expect(dotk.cardsOf(deedOf('kaspa', 0).address)).rejects.toThrow(ConfigError)
+  it('follows the pages of a long card list, and ends where the cursor stands still', async () => {
+    const answer = (next?: string) => ({
+      status: 200,
+      body: {
+        spenderType: 0,
+        spender: schnorr.owner,
+        address: schnorr.address,
+        cards: [cardOut(vector)],
+        next,
+        registryCovenantId: COVENANT_ID,
+      },
+    })
+    const two = fakeFetch((url) => (url.endsWith('?after=one%3A1') ? answer() : answer('one:1')))
+    expect(await new Dotk({ api: 'http://x', fetch: two.fetchFn }).cardsOf(schnorr.address!)).toHaveLength(2)
+    expect(two.calls).toHaveLength(2)
+
+    const stuck = fakeFetch(() => answer('one:1'))
+    expect(await new Dotk({ api: 'http://x', fetch: stuck.fetchFn }).cardsOf(schnorr.address!)).toHaveLength(2)
+  })
+
+  it('looks up the cards of a script address by its script hash', async () => {
+    const { fetchFn, calls } = fakeFetch(() => undefined)
+    const dotk = new Dotk({ api: 'http://x', fetch: fetchFn })
+    await dotk.cardsOf(deedOf('kaspa', 0).address).catch(() => undefined)
+    expect(calls[0]).toContain('/spenders/3/')
   })
 
   it('names a card by the key it was checked against, not by the name served with it', async () => {
@@ -1854,7 +1907,7 @@ describe('cards', () => {
     })
 
     it('answers null wherever resolve answers null for the parent', async () => {
-      const none = fakeFetch(() => ({ status: 404, body: { code: 'not_found', error: 'not registered' } })).fetchFn
+      const none = fakeFetch(() => ({ status: 404, body: notRegistered })).fetchFn
       const dotk = new Dotk({ api: 'http://x', fetch: none })
       expect(await dotk.resolveSubname('bob.free.k')).toBeNull()
       expect(await dotk.payeeFor('bob.free.k')).toBeNull()
@@ -1974,7 +2027,7 @@ describe('cards', () => {
     const subCard = cardFor('kaspa', { 'sub:bob': PAYEE.value! })
     const proving = (card: CardOut) =>
       fakeNode([deed('kaspa', TXID, 5), { address: card.cardAddress, transactionId: TXID, index: 1 }])
-    const notFound = () => ({ status: 404, body: { code: 'not_found', error: 'not registered' } })
+    const notFound = () => ({ status: 404, body: notRegistered })
 
     it('pays a typed address as it is, and asks nobody', async () => {
       const { fetchFn, calls } = fakeFetch(notFound)

@@ -2,12 +2,11 @@
 // There is one explicit data push per field, so a 1-byte field is `01 xx` and a 32-byte field
 // `20 …`.
 
-import { concat } from './bytes.js'
+import { concat, equal, lessThan } from './bytes.js'
 
 export const STATUS_ACTIVE = 0x02
-export const STATUS_PENDING = 0x01
 export const DEED_STATE_LEN = 103
-export const GAP_STATE_LEN = 66
+export const GAP_STATE_LEN = 117
 
 /** The KCC-2 owner schemes a deed can carry, by scheme byte. */
 export const OwnerType = {
@@ -50,7 +49,7 @@ function pushByte(b: number): Uint8Array {
   return new Uint8Array([0x01, b])
 }
 
-function push32(bytes: Uint8Array): Uint8Array {
+export function push32(bytes: Uint8Array): Uint8Array {
   if (bytes.length !== 32) throw new TypeError(`expected 32 bytes, got ${bytes.length}`)
   return concat(new Uint8Array([0x20]), bytes)
 }
@@ -66,20 +65,41 @@ export function encodeActiveDeedState(
 }
 
 /**
- * The PENDING deed a `split` mints for `(key, claim)`, exactly as the gap covenant pins it.
- *
- * The owner field carries the claim, and the scheme byte is `Pubkey` because that is what the
- * covenant writes. A client can therefore derive a registration's address before broadcasting
- * it, and ask a node about that address afterwards. The state names no key until `activate`
- * reveals one.
+ * A gap: the open interval `(lo, hi)` of unregistered keyspace, the root and the length of the list
+ * of names that the migration moves in, and the index of the next name to move.
  */
-export function encodePendingDeedState(key: Uint8Array, claim: Uint8Array): Uint8Array {
-  return concat(pushByte(STATUS_PENDING), push32(key), pushByte(OwnerType.Pubkey), push32(claim), push32(ZERO32))
+export interface GapState {
+  lo: Uint8Array
+  hi: Uint8Array
+  root: Uint8Array
+  count: number
+  next: number
 }
 
-const ZERO32 = new Uint8Array(32)
+/** An int field: an 8-byte little-endian push. */
+function pushInt(n: number): Uint8Array {
+  if (!Number.isSafeInteger(n) || n < 0) throw new TypeError(`expected a non-negative safe integer, got ${n}`)
+  const out = new Uint8Array(9)
+  out[0] = 0x08
+  new DataView(out.buffer).setBigUint64(1, BigInt(n), true)
+  return out
+}
 
-/** A gap's state: the open interval `(lo, hi)` of unregistered keyspace it covers. */
-export function encodeGapState(lo: Uint8Array, hi: Uint8Array): Uint8Array {
-  return concat(push32(lo), push32(hi))
+export function encodeGapState(gap: GapState): Uint8Array {
+  return concat(push32(gap.lo), push32(gap.hi), push32(gap.root), pushInt(gap.count), pushInt(gap.next))
+}
+
+/** Whether a gap holds a name that the migration did not move yet. No release can merge such a gap. */
+export function isFrontier(gap: GapState): boolean {
+  return gap.next < gap.count
+}
+
+/** Whether a registration can split a gap, once the chain is past `open_daa`. */
+export function isOpen(gap: GapState): boolean {
+  return !equal(gap.root, new Uint8Array(32)) && gap.next === gap.count
+}
+
+/** Whether a key lies strictly inside a gap. */
+export function gapContains(gap: GapState, key: Uint8Array): boolean {
+  return lessThan(gap.lo, key) && lessThan(key, gap.hi)
 }

@@ -1,7 +1,7 @@
 import { Api, MAX_LIST_ITEMS, type CallOptions, type CardOut } from './api.js'
 import { encodeAddress } from './bech32.js'
-import { hex32, lessThan, toHex } from './bytes.js'
-import { isSpenderType, subnameOf } from './cards.js'
+import { hex32, toHex } from './bytes.js'
+import { isCardSpenderType, subnameOf } from './cards.js'
 import { mapLimitDistinct, withDeadline, DERIVE_CHUNK, checkTimeout, yieldNow } from './deadline.js'
 import { ANSWERED, ConfigError, ApiError, InvalidNameError, NodeError, RefutedError, SubnameError } from './errors.js'
 import { deploymentFor, directoryFor } from './deployments.js'
@@ -19,7 +19,7 @@ import {
   proveRows,
   recordsOfCard,
 } from './proof.js'
-import { OwnerType, encodeGapState, encodePendingDeedState, isOwnerType } from './state.js'
+import { OwnerType, encodeGapState, gapContains, isOpen, isOwnerType } from './state.js'
 
 import type {
   DotkOptions,
@@ -158,7 +158,7 @@ export class Dotk {
     return this.registry.prefix
   }
 
-  /** The deployment's economic constants, as the compiler baked them into the covenants. */
+  /** The deployment's constants, as the compiler baked them into the covenants. */
   get params(): Params {
     return this.registry.params
   }
@@ -179,10 +179,10 @@ export class Dotk {
       name: bare,
       fee,
       bond: p.bond,
-      deposit: p.deposit,
+      commitStake: p.commit_stake,
       gapValue: p.gap_value,
       lockedValue,
-      totalToFund: lockedValue + Math.max(fee, p.deposit),
+      totalToFund: Math.max(lockedValue + fee, p.commit_stake),
     }
   }
 
@@ -577,24 +577,32 @@ export class Dotk {
   }
 
   /**
-   * Every unswept card an address's key can sweep, live or retired. Needs the API.
+   * Every unswept card an address can sweep, live or retired. Needs the API.
    *
    * A wallet asks this to find the cards it left behind, from a transfer that did not sweep
    * them or an update whose old card another wallet minted. Only the node's UTXO set says
-   * whether one can still be swept, so `proven` is null here. A covenant-id address has no key
-   * and throws.
+   * whether one can still be swept, so `proven` is null here. A key address and a script
+   * address can sweep a card, and any other address throws.
    */
   async cardsOf(address: string, options?: CallOptions): Promise<Card[]> {
     const { ownerType, owner } = ownerOfParsed(parseAddress(address, this.prefix))
-    if (!isSpenderType(ownerType)) {
-      throw new ConfigError(
-        `${address} is a script address, which no signature satisfies, so no card names it as spender`
-      )
+    if (!isCardSpenderType(ownerType)) {
+      throw new ConfigError(`${address} can sweep no card, so no card names it as spender`)
     }
     const api = this.needApi()
     return withDeadline('api', this.timeoutMs, options?.signal, async (signal) => {
-      const found = await api.spenderCards(ownerType, toHex(owner), { signal })
-      const listed = fromApi('card list', () => bounded(found.cards, 'cards'))
+      const listed: CardOut[] = []
+      let after: string | undefined
+      for (;;) {
+        const page = await api.spenderCards(ownerType, toHex(owner), {
+          signal,
+          ...(after === undefined ? {} : { after }),
+        })
+        listed.push(...fromApi('card list', () => bounded(page.cards, 'cards')))
+        // A cursor that does not move, or an empty page that names one, never ends.
+        if (!page.next || page.next === after || page.cards.length === 0 || listed.length >= MAX_LIST_ITEMS) break
+        after = page.next
+      }
       const cards: Card[] = []
       for (const [at, c] of listed.entries()) {
         if (at > 0 && at % DERIVE_CHUNK === 0) await yieldNow(signal)
@@ -625,10 +633,10 @@ export class Dotk {
   }
 
   /**
-   * Which of the four states the registry holds a name in. Needs the API.
+   * Which of the three states the registry holds a name in. Needs the API.
    *
    * {@link resolveName} answers the ACTIVE case and null for the rest, which is the right shape for
-   * "who do I pay" and the wrong one for telling a reservation from a free name.
+   * "who do I pay" and the wrong one for telling a held name from a free one.
    */
   async lookup(name: string, options?: CallOptions): Promise<Lookup> {
     const bare = this.normalize(name)
@@ -642,12 +650,6 @@ export class Dotk {
         if (!resolved) throw new ApiError('the API reports the name as active and then names no owner for it', ANSWERED)
         return { kind: 'active', name: bare, key, resolved }
       }
-      case 'pending': {
-        const answer: Lookup = { kind: 'pending', name: bare, key }
-        if (found.deed?.deedAddress !== undefined) answer.deedAddress = found.deed.deedAddress
-        if (found.deed?.acceptedDaa !== undefined) answer.acceptedDaa = found.deed.acceptedDaa
-        return answer
-      }
       case 'ownerUnknown':
         return { kind: 'ownerUnknown', name: bare, key }
       case 'free': {
@@ -658,32 +660,6 @@ export class Dotk {
       default:
         throw new ApiError(`the API reports an unknown kind ${String(found.kind)} for a name`, ANSWERED)
     }
-  }
-
-  /**
-   * The address a PENDING deed for `name` sits at, once `address` published its claim.
-   *
-   * Pure: it asks nothing. A wallet derives this after broadcasting a registration, to ask its
-   * own node whether the reservation landed. An owner lookup lists live registrations alone, so
-   * the API cannot answer that.
-   */
-  pendingDeedAddress(name: string, address: string): string {
-    const bare = this.normalize(name)
-    const { ownerType, owner } = ownerOfParsed(parseAddress(address, this.prefix))
-    const claim = names.claimOf(bare, ownerType, owner)
-    return this.registry.deed.address(this.prefix, encodePendingDeedState(names.keyBytesOf(bare), claim)).text
-  }
-
-  /** The claim a registration of `name` by `address` publishes, as hex. Pure: it asks nothing. */
-  claimOf(name: string, address: string): string {
-    const { ownerType, owner } = ownerOfParsed(parseAddress(address, this.prefix))
-    return toHex(names.claimOf(this.normalize(name), ownerType, owner))
-  }
-
-  /** Whether the node holds the PENDING deed of a registration of `name` by `address`. */
-  async verifyPending(name: string, address: string, options?: CallOptions): Promise<boolean> {
-    const deed = this.pendingDeedAddress(name, address)
-    return (await probe(this.nodeContext(), [deed], options)).has(deed)
   }
 
   /** {@link available} for every name. The answer holds one slot for each name you passed. */
@@ -700,34 +676,45 @@ export class Dotk {
   }
 
   /**
-   * Whether anybody can register a name now. Needs the API. With a node, true only once the
-   * node holds the gap that covers the name's key, which is what a registration splits.
+   * Whether anybody can register a name, once the chain reaches `params.open_daa`. This does not
+   * read the chain's score. Needs the API. With a node, true only once the node holds the gap that
+   * covers the name's key, which is what a registration splits.
    *
-   * False covers a name held, one in registration, and one whose owner the index cannot name.
-   * {@link lookup} tells them apart.
+   * False covers a name held, one whose owner the index cannot name, and a gap that still holds
+   * names to migrate.
    */
   async available(name: string, options?: CallOptions): Promise<boolean> {
     const bare = this.normalize(name)
-    const found = await this.needApi().nameKey(bare, options)
-    if (found.kind !== 'free') return false
-    if (!this.node) return true
-    if (!found.covering) {
+    const { kind, covering } = await this.needApi().nameKey(bare, options)
+    if (kind !== 'free') return false
+    if (!covering) {
+      if (!this.node) return true
       throw new ApiError(
         'the API reports the name as free but names no gap covering its key, so nothing can be proven',
         ANSWERED
       )
     }
-    const covering = found.covering
-    const lo = fromApi('covering gap', () => hex32(covering.lo, 'covering.lo'))
-    const hi = fromApi('covering gap', () => hex32(covering.hi, 'covering.hi'))
-    const key = names.keyBytesOf(bare)
-    if (!lessThan(lo, key) || !lessThan(key, hi)) {
+    const { gap, address } = fromApi('covering gap', () => {
+      const { lo, hi, root, count, next } = covering
+      if (root === undefined || count === undefined || next === undefined)
+        throw new TypeError('it carries no migration fields')
+      const gap = {
+        lo: hex32(lo, 'covering.lo'),
+        hi: hex32(hi, 'covering.hi'),
+        root: hex32(root, 'covering.root'),
+        count,
+        next,
+      }
+      return { gap, address: this.registry.gap.address(this.prefix, encodeGapState(gap)).text }
+    })
+    if (!gapContains(gap, names.keyBytesOf(bare))) {
       // The API called the name free and then named a gap that does not cover its key. It
       // contradicted itself, so nothing is known.
       throw new ApiError("the API names a covering gap that does not contain the name's key", ANSWERED)
     }
-    const gap = this.registry.gap.address(this.prefix, encodeGapState(lo, hi)).text
-    return (await probe(this.nodeContext(), [gap], options)).has(gap)
+    if (!isOpen(gap)) return false
+    if (!this.node) return true
+    return (await probe(this.nodeContext(), [address], options)).has(address)
   }
 
   /**
@@ -735,11 +722,20 @@ export class Dotk {
    * question a node cannot answer, because the chain keeps no record of a spent deed.
    *
    * A page at a time. `limit` is 1 to 100 and defaults to 5. `offset` counts from the newest.
+   *
+   * A history can begin in the predecessor registry, so each entry names its registry. An entry of
+   * any other registry throws.
    */
   async history(name: string, page?: { limit?: number; offset?: number } & CallOptions): Promise<History> {
     const bare = this.normalize(name)
     const key = toHex(names.keyBytesOf(bare))
     const found = await this.needApi().history(key, page)
+    const entries = bounded(found.entries, 'history entries')
+    const known: unknown[] = [undefined, this.registryCovenantId, this.params.predecessor]
+    for (const { registry } of entries as readonly { registry?: unknown }[]) {
+      if (!known.includes(typeof registry === 'string' ? registry.toLowerCase() : registry))
+        throw new ApiError(`the API answered a history entry of another registry, ${String(registry)}`, ANSWERED)
+    }
     return {
       name: bare,
       key,
@@ -747,7 +743,7 @@ export class Dotk {
       limit: found.limit,
       offset: found.offset,
       complete: found.complete,
-      entries: [...bounded(found.entries, 'history entries')],
+      entries: [...entries],
     }
   }
 
@@ -770,7 +766,6 @@ export class Dotk {
       behind,
       behindSeconds: behind !== null && health.netBps > 0 ? behind / health.netBps : null,
       active: health.active,
-      pending: health.pending,
       ownerUnknown: health.ownerUnknown,
       // The two fields the gate above read, copied as text whatever the API sent.
       network: typeof health.network === 'string' ? health.network : String(health.network),

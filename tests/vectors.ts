@@ -2,7 +2,6 @@
 // package bundles, one per registry the package can address. It is committed here, so a clone of
 // this repository alone replays it.
 import { DEPLOYMENTS, DEPLOYMENT_NETWORKS } from '../src/deployments.js'
-import mainnet from '../src/generated/mainnet/vectors.json' with { type: 'json' }
 import testnet10 from '../src/generated/testnet-10/vectors.json' with { type: 'json' }
 
 export interface Vectors {
@@ -12,7 +11,33 @@ export interface Vectors {
   keyOf: { name: string; key: string }[]
   owner: { network: string; ownerType: number; owner: string; address: string | null }[]
   deedAddress: { network: string; name: string; ownerType: number; owner: string; state: string; address: string }[]
-  gapAddress: { network: string; lo: string; hi: string; state: string; address: string }[]
+  ownerSpk: { ownerType: number; owner: string; spk: string | null }[]
+  gapAddress: {
+    network: string
+    lo: string
+    hi: string
+    root: string
+    count: number
+    next: number
+    state: string
+    address: string
+  }[]
+  commit: {
+    network: string
+    name: string
+    ownerType: number
+    owner: string
+    funderSpk: string
+    salt: string
+    card?: { blob: string; spenderType: number; spender: string }
+    cardHash: string
+    commitment: string
+    funderHash: string
+    state: string
+    spk: string
+    address: string
+    payload: string
+  }[]
   feeForName: { name: string; fee: number }[]
   card: {
     network: string
@@ -26,6 +51,8 @@ export interface Vectors {
     redeemScript: string
     spk: string
     address: string
+    /** The input that a script-hash spender sweeps by. A key spender carries none. */
+    witness?: number
     sweepSigScript: string
     payload: string
   }[]
@@ -84,7 +111,6 @@ export interface Vectors {
  * replays, which is the whole of what these tests prove.
  */
 export const CORPORA: Readonly<Record<string, Vectors>> = {
-  mainnet,
   'testnet-10': testnet10,
 }
 

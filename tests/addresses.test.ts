@@ -1,18 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { OwnerType, isOwnerType } from '../src/state.js'
+import { OwnerType, isFrontier, isOpen, isOwnerType } from '../src/state.js'
 import { NETWORK_PREFIXES, decodeAddress, encodeAddress } from '../src/bech32.js'
 import { fromHex, toHex } from '../src/bytes.js'
 import { InvalidAddressError, SubnameError } from '../src/errors.js'
-import { MANIFEST_VERSION, loadRegistry, prefixFor } from '../src/manifest.js'
-import { checkPayload, ownerAddress, ownerOfParsed as ownerOf } from '../src/owner.js'
-import { DEED_STATE_LEN, GAP_STATE_LEN, encodeActiveDeedState, encodeGapState } from '../src/state.js'
-import { keyBytesOf, paddedName } from '../src/names.js'
+import { MANIFEST_VERSION, type Params, loadRegistry, prefixFor } from '../src/manifest.js'
+import { checkPayload, ownerAddress, ownerOfParsed as ownerOf, ownerScriptPublicKey } from '../src/owner.js'
 import { vectors } from './vectors.js'
 import { DEPLOYMENTS } from '../src/deployments.js'
 
 // The same registry the corpus was written from, whichever one is listed first.
 const genesis = DEPLOYMENTS[vectors.manifest.network]!
-const registry = loadRegistry(genesis)
 
 describe('owner records', () => {
   it.each(vectors.owner)('$network $ownerType', ({ network, ownerType, owner, address }) => {
@@ -22,6 +19,13 @@ describe('owner records', () => {
       expect(back.ownerType).toBe(ownerType)
       expect(toHex(back.owner)).toBe(owner)
     }
+  })
+})
+
+describe('the script that pays an owner', () => {
+  it.each(vectors.ownerSpk)('scheme $ownerType', ({ ownerType, owner, spk }) => {
+    const script = ownerScriptPublicKey(ownerType, fromHex(owner))
+    expect(script && toHex(script)).toBe(spk)
   })
 })
 
@@ -58,19 +62,16 @@ describe('bech32', () => {
   })
 })
 
-describe('deed addresses', () => {
-  it.each(vectors.deedAddress)('$network $name $ownerType', ({ network, name, ownerType, owner, state, address }) => {
-    const encoded = encodeActiveDeedState(keyBytesOf(name), ownerType, fromHex(owner), paddedName(name))
-    expect(toHex(encoded)).toBe(state)
-    expect(registry.deed.address(prefixFor(network), encoded).text).toBe(address)
-  })
-})
+describe('a gap', () => {
+  const root = new Uint8Array(32).fill(9)
+  const gap = { lo: new Uint8Array(32), hi: new Uint8Array(32).fill(0xff), root: new Uint8Array(32), count: 0, next: 0 }
 
-describe('gap addresses', () => {
-  it.each(vectors.gapAddress)('$lo..$hi', ({ network, lo, hi, state, address }) => {
-    const encoded = encodeGapState(fromHex(lo), fromHex(hi))
-    expect(toHex(encoded)).toBe(state)
-    expect(registry.gap.address(prefixFor(network), encoded).text).toBe(address)
+  it('is neither open nor the frontier before the root is set', () => {
+    expect([isFrontier(gap), isOpen(gap)]).toEqual([false, false])
+    const frontier = { ...gap, root, count: 3, next: 1 }
+    expect([isFrontier(frontier), isOpen(frontier)]).toEqual([true, false])
+    const open = { ...frontier, next: 3 }
+    expect([isFrontier(open), isOpen(open)]).toEqual([false, true])
   })
 })
 
@@ -87,6 +88,17 @@ describe('the manifest pin', () => {
     expect(() => loadRegistry(forged)).toThrow(/gap template/)
   })
 
+  it('refuses params outside what a covenant can carry', () => {
+    const load = (over: Partial<Params>) => () => loadRegistry({ ...genesis, params: { ...genesis.params, ...over } })
+    expect(load({ refund_fee: 100_000_001 })).toThrow(/refund_fee/)
+    expect(load({ bond: 1_000_000_000_001 })).toThrow(/bond/)
+    expect(load({ commit_stake: 1.5 })).toThrow(/commit_stake/)
+    expect(load({ open_daa: genesis.params.cutoff_daa - 1 })).toThrow(/open_daa/)
+    expect(load({ devfund_spk: '' })).toThrow(/devfund_spk/)
+    expect(load({ predecessor: 'x' })).toThrow(/predecessor/)
+    expect(load({ predecessor: genesis.registryCovenantId })).toThrow(/its predecessor/)
+  })
+
   it('refuses a manifest written to another shape', () => {
     // `genesis` is a public option, so a manifest from a later generator can arrive here.
     // Read as far as it happens to parse, it costs a wrong address rather than a refusal.
@@ -94,20 +106,6 @@ describe('the manifest pin', () => {
     const later = structuredClone(genesis)
     later.version = MANIFEST_VERSION + 1
     expect(() => loadRegistry(later)).toThrow(/manifest version/)
-  })
-})
-
-describe('the state lengths', () => {
-  /** The two published widths tie to what the encoders write and to what the bundled templates expect. */
-  it('are the widths the encoders write and the templates take', () => {
-    const owner = new Uint8Array(32).fill(1)
-    expect(encodeActiveDeedState(keyBytesOf('a'), OwnerType.Pubkey, owner, paddedName('a')).length).toBe(DEED_STATE_LEN)
-    expect(encodeGapState(new Uint8Array(32), new Uint8Array(32).fill(0xff)).length).toBe(GAP_STATE_LEN)
-    for (const manifest of Object.values(DEPLOYMENTS)) {
-      const registry = loadRegistry(manifest)
-      expect(registry.deed.stateLen).toBe(DEED_STATE_LEN)
-      expect(registry.gap.stateLen).toBe(GAP_STATE_LEN)
-    }
   })
 })
 

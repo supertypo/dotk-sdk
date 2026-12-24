@@ -173,7 +173,7 @@
     <script type="importmap">
       {
         "imports": {
-          "@dotk/sdk": "https://esm.sh/@dotk/sdk@2.1.0"
+          "@dotk/sdk": "https://esm.sh/@dotk/sdk@3.0.0"
         }
       }
     </script>
@@ -305,16 +305,16 @@ return {
   free,
   feeKas: q.fee / 1e8,
   bondKas: q.bond / 1e8,
-  depositKas: q.deposit / 1e8,
+  commitStakeKas: q.commitStake / 1e8,
   lockedValueKas: q.lockedValue / 1e8,
   totalToFundKas: q.totalToFund / 1e8,
 }`,
         },
         {
           id: 'lookup',
-          title: 'Tell a free name from one still registering',
+          title: 'Tell a free name from a held one',
           blurb:
-            'lookup gives one of four answers: active, pending, ownerUnknown or free. A send field that cannot tell pending from free invites a payment into a registration that did not complete.',
+            'lookup gives one of three answers: active, ownerUnknown or free. ownerUnknown is a name that somebody holds and whose owner the API cannot name right now.',
           code: `const answer = await dotk.lookup(name)
 
 return {
@@ -345,7 +345,6 @@ return { total: page.total, complete: page.complete, entries: page.entries }`,
   key: dotk.keyOf(name),
   owner: dotk.ownerOf(address),
   deedAddress: dotk.deedAddress(name, address),
-  pendingDeedAddress: dotk.pendingDeedAddress(name, address),
 }`,
         },
         {
